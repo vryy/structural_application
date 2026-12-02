@@ -425,7 +425,7 @@ namespace Kratos
         {
             MathUtils<DataType>::InvertMatrix( J0[PointNumber], InvJ0, DetJ0 );
             noalias( DN_DX ) = prod( DN_De[PointNumber], InvJ0 );
-            noalias( N ) = row(Ncontainer, PointNumber);
+            noalias( N ) = row( Ncontainer, PointNumber );
 
             //Initializing B_Operator at the current integration point
             if(is_bbar)
@@ -727,9 +727,12 @@ namespace Kratos
 
             const Matrix& Ncontainer = this->GetGeometry().ShapeFunctionsValues( ThisIntegrationMethod );
 
+            Vector N(this->GetGeometry().size());
+
             for ( unsigned int Point = 0; Point < mConstitutiveLawVector.size(); ++Point )
             {
-                mConstitutiveLawVector[Point]->InitializeSolutionStep( this->GetProperties(), this->GetGeometry(), row(Ncontainer, Point), CurrentProcessInfo );
+                noalias(N) = row( Ncontainer, Point );
+                mConstitutiveLawVector[Point]->InitializeSolutionStep( this->GetProperties(), this->GetGeometry(), N, CurrentProcessInfo );
             }
 
             #ifdef ENABLE_BEZIER_GEOMETRY
@@ -782,9 +785,12 @@ namespace Kratos
 
             const Matrix& Ncontainer = this->GetGeometry().ShapeFunctionsValues( ThisIntegrationMethod );
 
+            Vector N(this->GetGeometry().size());
+
             for ( unsigned int Point = 0; Point < mConstitutiveLawVector.size(); ++Point )
             {
-                mConstitutiveLawVector[Point]->InitializeNonLinearIteration( this->GetProperties(), this->GetGeometry(), row(Ncontainer, Point), CurrentProcessInfo );
+                noalias(N) = row( Ncontainer, Point );
+                mConstitutiveLawVector[Point]->InitializeNonLinearIteration( this->GetProperties(), this->GetGeometry(), N, CurrentProcessInfo );
             }
 
             #ifdef ENABLE_BEZIER_GEOMETRY
@@ -850,9 +856,12 @@ namespace Kratos
 
             const Matrix& Ncontainer = this->GetGeometry().ShapeFunctionsValues( ThisIntegrationMethod );
 
+            Vector N(this->GetGeometry().size());
+
             for ( unsigned int Point = 0; Point < mConstitutiveLawVector.size(); ++Point )
             {
-                mConstitutiveLawVector[Point]->FinalizeNonLinearIteration( this->GetProperties(), this->GetGeometry(), row(Ncontainer, Point), CurrentProcessInfo );
+                noalias(N) = row( Ncontainer, Point );
+                mConstitutiveLawVector[Point]->FinalizeNonLinearIteration( this->GetProperties(), this->GetGeometry(), N, CurrentProcessInfo );
             }
 
             #ifdef ENABLE_BEZIER_GEOMETRY
@@ -923,9 +932,12 @@ namespace Kratos
 
             const Matrix& Ncontainer = this->GetGeometry().ShapeFunctionsValues( ThisIntegrationMethod );
 
+            Vector N(this->GetGeometry().size());
+
             for ( unsigned int Point = 0; Point < mConstitutiveLawVector.size(); ++Point )
             {
-                mConstitutiveLawVector[Point]->FinalizeSolutionStep( this->GetProperties(), this->GetGeometry(), row(Ncontainer, Point), CurrentProcessInfo );
+                noalias(N) = row( Ncontainer, Point );
+                mConstitutiveLawVector[Point]->FinalizeSolutionStep( this->GetProperties(), this->GetGeometry(), N, CurrentProcessInfo );
             }
 
             #ifdef ENABLE_BEZIER_GEOMETRY

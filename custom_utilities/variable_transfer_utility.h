@@ -2763,7 +2763,7 @@ public:
                 }
             }
         }
-        KRATOS_WATCH(active_nodes.size())
+        // KRATOS_WATCH(active_nodes.size())
         if (active_nodes.size() == 0)
         {
             return;

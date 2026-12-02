@@ -306,7 +306,7 @@ public:
                 #endif
 
                 const IntegrationPointsArrayType& integration_points
-                    = rGeometry.IntegrationPoints( it->GetIntegrationMethod());
+                    = rGeometry.IntegrationPoints(it->GetIntegrationMethod());
 
                 JacobiansType J(integration_points.size());
                 J = rGeometry.Jacobian(J, it->GetIntegrationMethod());
