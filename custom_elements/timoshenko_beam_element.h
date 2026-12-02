@@ -132,10 +132,10 @@ public:
     ///@name Operations
     ///@{
 
-    IntegrationMethod GetIntegrationMethod() const override
-    {
-        return mThisIntegrationMethod;
-    }
+    /// Full Gauss rule (2 points for 2 nodes, 3 points for 3 nodes): the points at which the
+    /// section forces are output. Exact for an L2 projection of the output to the nodes.
+    /// The stiffness uses the reduced rule, see GetStiffnessIntegrationMethod().
+    IntegrationMethod GetIntegrationMethod() const override;
 
     Element::Pointer Create( IndexType NewId, GeometryType::Pointer pGeom, PropertiesType::Pointer pProperties ) const override;
 
@@ -162,7 +162,17 @@ public:
 
     void CalculateLocalSystem(MatrixType& rLeftHandSideMatrix, VectorType& rRightHandSideVector, const ProcessInfo& rCurrentProcessInfo) override;
 
+    // keep the remaining base-class overloads visible (avoids -Woverloaded-virtual hiding)
+    using Element::CalculateOnIntegrationPoints;
+
+    /// NORMAL_FORCE, AXIAL_FORCE: N (positive = tension); identical in this linear element
+    /// BENDING_MOMENT: resultant bending moment sqrt(My^2 + Mz^2)
     void CalculateOnIntegrationPoints( const Variable<double>& rVariable, std::vector<double>& rValues, const ProcessInfo& rCurrentProcessInfo ) override;
+
+    /// FORCE:  section force vector in GLOBAL axes   (local: N, Vy, Vz)
+    /// MOMENT: section moment vector in GLOBAL axes  (local: T, My, Mz)
+    /// Both act on the section face whose outward normal is the local +x axis.
+    void CalculateOnIntegrationPoints( const Variable<array_1d<double, 3> >& rVariable, std::vector<array_1d<double, 3> >& rValues, const ProcessInfo& rCurrentProcessInfo ) override;
 
     int Check(const ProcessInfo& rCurrentProcessInfo) const override;
 
@@ -208,8 +218,6 @@ protected:
     ///@name Protected member Variables
     ///@{
 
-    IntegrationMethod mThisIntegrationMethod;
-
     ///@}
     ///@name Protected Operators
     ///@{
@@ -229,11 +237,27 @@ protected:
     void save( Serializer& rSerializer ) const override
     {
         KRATOS_SERIALIZE_SAVE_BASE_CLASS( rSerializer,  Element );
+        rSerializer.save( "Area", mArea );
+        rSerializer.save( "Area_y", mArea_y );
+        rSerializer.save( "Area_z", mArea_z );
+        rSerializer.save( "Inertia_x", mInertia_x );
+        rSerializer.save( "Inertia_y", mInertia_y );
+        rSerializer.save( "Inertia_z", mInertia_z );
+        rSerializer.save( "InitialDisp", mInitialDisp );
+        rSerializer.save( "InitialRot", mInitialRot );
     }
 
     void load( Serializer& rSerializer ) override
     {
         KRATOS_SERIALIZE_LOAD_BASE_CLASS( rSerializer,  Element );
+        rSerializer.load( "Area", mArea );
+        rSerializer.load( "Area_y", mArea_y );
+        rSerializer.load( "Area_z", mArea_z );
+        rSerializer.load( "Inertia_x", mInertia_x );
+        rSerializer.load( "Inertia_y", mInertia_y );
+        rSerializer.load( "Inertia_z", mInertia_z );
+        rSerializer.load( "InitialDisp", mInitialDisp );
+        rSerializer.load( "InitialRot", mInitialRot );
     }
 
     ///@}
@@ -281,7 +305,28 @@ private:
 
     void CalculateSectionProperties();
 
-    void CalculateBoperator( Matrix& B_Operator, const Matrix& DN_DX, const Matrix& Ncontainer ) const;
+    void CalculateBoperator( Matrix& B_Operator, const Matrix& DN_DX, const Vector& N ) const;
+
+    void CalculateConstitutiveMatrix( Matrix& C ) const;
+
+    /// Uniformly reduced Gauss rule for the stiffness (1 point for 2 nodes, 2 points for 3 nodes),
+    /// which avoids shear locking
+    IntegrationMethod GetStiffnessIntegrationMethod() const
+    {
+        return (GetGeometry().size() == 3) ? IntegrationMethod::GI_GAUSS_2 : IntegrationMethod::GI_GAUSS_1;
+    }
+
+    /// K = sum R K_local R^T, integrated with the reduced rule
+    void CalculateGlobalStiffnessMatrix( Matrix& rLeftHandSideMatrix ) const;
+
+    void CalculateTangentialVector( Vector& TangentialVector, const Matrix& DN_De ) const;
+
+    void GetCurrentDisplacementVector( Vector& rDisplacement ) const;
+
+    /// Section forces (N, Vy, Vz, T, My, Mz) in local beam axes at the points of
+    /// GetIntegrationMethod(), recovered by equilibrium from the nodal forces K*u,
+    /// plus the 3x3 local->global rotation (columns = local axes) of each point
+    void CalculateSectionForces( std::vector<Vector>& rSectionForces, std::vector<Matrix>& rLocalAxes ) const;
 
     ///@}
     ///@name Private  Access

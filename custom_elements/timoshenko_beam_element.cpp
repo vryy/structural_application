@@ -113,13 +113,11 @@ namespace Kratos
 
         unsigned int number_of_nodes = GetGeometry().size();
 
-        if (number_of_nodes == 2)
+        // the integration rules (reduced for the stiffness, full for the output) are
+        // derived from the number of nodes, see GetStiffnessIntegrationMethod / GetIntegrationMethod
+        if (number_of_nodes != 2 && number_of_nodes != 3)
         {
-            mThisIntegrationMethod = GetGeometry().GetDefaultIntegrationMethod();
-        }
-        else if (number_of_nodes == 3)
-        {
-            mThisIntegrationMethod = IntegrationMethod::GI_GAUSS_3;
+            KRATOS_ERROR << "TimoshenkoBeamElement #" << Id() << " supports only 2 or 3 nodes, got " << number_of_nodes;
         }
 
         if (rCurrentProcessInfo[RESET_CONFIGURATION] == 0)
@@ -129,7 +127,7 @@ namespace Kratos
             mInitialRot.resize(number_of_nodes, 3, false);
             noalias(mInitialRot) = ZeroMatrix(number_of_nodes, 3);
         }
-        else if (rCurrentProcessInfo[RESET_CONFIGURATION] == 1)
+        else if (rCurrentProcessInfo[RESET_CONFIGURATION] == 1) // stress-free reactivation in the current configuration
         {
             if (mInitialDisp.size1() != number_of_nodes || mInitialDisp.size2() != 3)
                 mInitialDisp.resize( number_of_nodes, 3, false );
@@ -153,9 +151,16 @@ namespace Kratos
     //************************************************************************************
     //************************************************************************************
 
+    TimoshenkoBeamElement::IntegrationMethod TimoshenkoBeamElement::GetIntegrationMethod() const
+    {
+        return (GetGeometry().size() == 3) ? IntegrationMethod::GI_GAUSS_3 : IntegrationMethod::GI_GAUSS_2;
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
     void TimoshenkoBeamElement::InitializeSolutionStep(const ProcessInfo& CurrentProcessInfo)
     {
-
     }
 
     //************************************************************************************
@@ -163,7 +168,6 @@ namespace Kratos
 
     void TimoshenkoBeamElement::FinalizeSolutionStep(const ProcessInfo& CurrentProcessInfo)
     {
-
     }
 
     //*************************************************************************************
@@ -300,7 +304,7 @@ namespace Kratos
      * or that no common error is found.
      * @param rCurrentProcessInfo
      */
-    int  TimoshenkoBeamElement::Check(const ProcessInfo& rCurrentProcessInfo) const
+    int TimoshenkoBeamElement::Check(const ProcessInfo& rCurrentProcessInfo) const
     {
         KRATOS_TRY
 
@@ -313,6 +317,42 @@ namespace Kratos
         if (this->GetProperties().Has(AREA_Y) == false)
         {
             KRATOS_ERROR << "AREA_Y not provided for this element " << this->Id();
+        }
+
+        if (this->GetProperties().Has(AREA_Z) == false)
+        {
+            KRATOS_ERROR << "AREA_Z not provided for this element " << this->Id();
+        }
+
+        if (this->GetProperties().Has(YOUNG_MODULUS) == false || this->GetProperties()[YOUNG_MODULUS] <= 0.0)
+        {
+            KRATOS_ERROR << "YOUNG_MODULUS not provided or not positive for this element " << this->Id();
+        }
+
+        if (this->GetProperties().Has(POISSON_RATIO) == false)
+        {
+            KRATOS_ERROR << "POISSON_RATIO not provided for this element " << this->Id();
+        }
+
+        const unsigned int number_of_nodes = GetGeometry().size();
+        if (number_of_nodes != 2 && number_of_nodes != 3)
+        {
+            KRATOS_ERROR << "TimoshenkoBeamElement #" << this->Id() << " supports only 2 or 3 nodes";
+        }
+
+        if (GetGeometry().Length() <= 0.0)
+        {
+            KRATOS_ERROR << "Element " << this->Id() << " has zero length";
+        }
+
+        for (unsigned int i = 0; i < number_of_nodes; ++i)
+        {
+            const auto& r_node = GetGeometry()[i];
+            if (!r_node.HasDofFor(DISPLACEMENT_X) || !r_node.HasDofFor(DISPLACEMENT_Y) || !r_node.HasDofFor(DISPLACEMENT_Z)
+             || !r_node.HasDofFor(ROTATION_X) || !r_node.HasDofFor(ROTATION_Y) || !r_node.HasDofFor(ROTATION_Z))
+            {
+                KRATOS_ERROR << "Missing DISPLACEMENT/ROTATION dofs on node " << r_node.Id() << " of element " << this->Id();
+            }
         }
 
         // verify that the inertia is given by properties
@@ -400,10 +440,7 @@ namespace Kratos
             Normal_Loads[1]   = Vector_zero[1] ;
             Normal_Loads[2]   = Vector_zero[2] ;
 
-            if (Vector_zero[0] < 0)
-            {
-                sign = -1.00;
-            }
+            sign = (Vector_zero[0] < 0.0) ? -1.00 : 1.00; // reset for every load direction
             if( norm_2(Normal_Loads)==0 || norm_2(Vector_zero)==0  )
             {
                 alpha = sign*PI/2;
@@ -448,10 +485,7 @@ namespace Kratos
             Normal_Loads[1]    = 0.00 ;
             Normal_Loads[2]    = Vector_zero[2];
 
-            if (Vector_zero[1]<0)
-            {
-                sign =-1.00;
-            }
+            sign = (Vector_zero[1] < 0.0) ? -1.00 : 1.00; // reset for every load direction
             if( norm_2(Normal_Loads)==0 || norm_2( Vector_zero)==0  )
             {
                 alpha = sign*PI/2;
@@ -502,10 +536,7 @@ namespace Kratos
             Normal_Loads[1]    = Vector_zero[1] ;
             Normal_Loads[2]    = 0.00;
 
-            if (Vector_zero[2]<0)
-            {
-                sign =-1.00;
-            }
+            sign = (Vector_zero[2] < 0.0) ? -1.00 : 1.00; // reset for every load direction
             if( norm_2(Normal_Loads)==0 || norm_2( Vector_zero)==0  )
             {
                 alpha = sign*PI/2;
@@ -572,21 +603,17 @@ namespace Kratos
         ny = Normal_zero[1];
         nz = Normal_zero[2];
 
-        if (nx ==0.0)
+        // Exact comparisons with 0.0 made the local axes of (nearly) vertical members depend on
+        // round-off noise in the coordinates (e.g. nx = ny = 1e-17 gave theta = 45 deg), which
+        // changes the stiffness whenever INERTIA_Y != INERTIA_Z. Use a tolerance and atan2.
+        if (std::sqrt(nx*nx + ny*ny) < 1.0e-10)
         {
-            theta = PI/2;
-            if (ny == 0.0)
-            {
-                theta = 0.0;
-            }
+            theta = 0.0; // vertical member: local y-axis = global Y
         }
         else
         {
-            theta = atan(ny/nx);
+            theta = std::atan2(ny, nx);
         }
-
-        if(nx < 0.0)
-            theta = theta + PI;
 
         Normal_zero[3] = -sin(theta);
         Normal_zero[4] =  cos(theta);
@@ -613,60 +640,103 @@ namespace Kratos
     //************************************************************************************
     //************************************************************************************
 
+    void TimoshenkoBeamElement::CalculateConstitutiveMatrix(Matrix& C) const
+    {
+        const double Poisson = GetProperties()[POISSON_RATIO];
+        const double Youngs  = GetProperties()[YOUNG_MODULUS];
+        const double ShearModulus = Youngs / (2.0*(1.0 + Poisson));
+
+        if (C.size1() != 6 || C.size2() != 6)
+            C.resize(6, 6, false);
+        noalias(C) = ZeroMatrix(6, 6);
+
+        C(0, 0) = mArea * Youngs;           // EA
+        C(1, 1) = mArea_y * ShearModulus;   // GAy
+        C(2, 2) = mArea_z * ShearModulus;   // GAz
+        C(3, 3) = mInertia_x * ShearModulus;// GJ
+        C(4, 4) = mInertia_y * Youngs;      // EIy
+        C(5, 5) = mInertia_z * Youngs;      // EIz
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateTangentialVector(Vector& TangentialVector, const Matrix& DN_De) const
+    {
+        const unsigned int number_of_nodes = GetGeometry().size();
+
+        if (TangentialVector.size() != 3)
+            TangentialVector.resize(3, false);
+        noalias(TangentialVector) = ZeroVector(3);
+
+        // tangent in the reference (initial) configuration
+        for ( unsigned int n = 0; n < number_of_nodes; ++n )
+        {
+            TangentialVector[0] += GetGeometry()[n].X0() * DN_De( n, 0 );
+            TangentialVector[1] += GetGeometry()[n].Y0() * DN_De( n, 0 );
+            TangentialVector[2] += GetGeometry()[n].Z0() * DN_De( n, 0 );
+        }
+        TangentialVector *= (1.0 / norm_2(TangentialVector));
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::GetCurrentDisplacementVector(Vector& rDisplacement) const
+    {
+        const unsigned int number_of_nodes = GetGeometry().size();
+
+        if (rDisplacement.size() != 6*number_of_nodes)
+            rDisplacement.resize(6*number_of_nodes, false);
+
+        // generalized displacements relative to the stress-free state (see Initialize)
+        for (unsigned int i = 0; i < number_of_nodes; ++i)
+        {
+            const array_1d<double, 3>& disp = GetGeometry()[i].FastGetSolutionStepValue(DISPLACEMENT);
+            const array_1d<double, 3>& rot  = GetGeometry()[i].FastGetSolutionStepValue(ROTATION);
+            for (unsigned int j = 0; j < 3; ++j)
+            {
+                rDisplacement(6*i + j    ) = disp[j] - mInitialDisp(i, j);
+                rDisplacement(6*i + j + 3) = rot[j]  - mInitialRot(i, j);
+            }
+        }
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
     void TimoshenkoBeamElement::CalculateLocalMatrix(Matrix& LocalMatrix) const
     {
         KRATOS_TRY
 
         unsigned int number_of_nodes = GetGeometry().size();
 
-        if(LocalMatrix.size1() != 6*number_of_nodes || LocalMatrix.size2() != 6*number_of_nodes)
-        {
-            LocalMatrix.resize(6*number_of_nodes, 6*number_of_nodes, false);
-        }
-        noalias(LocalMatrix) = ZeroMatrix(6*number_of_nodes, 6*number_of_nodes);
-
-        //Initialization of local stiffness matrix
-        const double Poisson = GetProperties()[POISSON_RATIO];
-        const double Youngs  = GetProperties()[YOUNG_MODULUS];
-        const double ShearModulus = Youngs / (2.0*(1.0 + Poisson));
-
-        double const EA   =  mArea * Youngs;
-        double const EIy  =  mInertia_y * Youngs;
-        double const EIz  =  mInertia_z * Youngs;
-        double const GJ   =  mInertia_x * ShearModulus;
-        double const GAy  = mArea_y * ShearModulus;
-        double const GAz  = mArea_z * ShearModulus;
-
         //this is the size of the elements stiffness matrix/force vector
         unsigned int mat_size = number_of_nodes * 6;
 
+        if(LocalMatrix.size1() != mat_size || LocalMatrix.size2() != mat_size)
+        {
+            LocalMatrix.resize(mat_size, mat_size, false);
+        }
+        noalias(LocalMatrix) = ZeroMatrix(mat_size, mat_size);
+
         //Initialize local variables
         Matrix B( 6, mat_size );
-        Matrix C = zero_matrix<double>(6, 6);
-        C(0, 0) = EA;
-        C(1, 1) = GAy;
-        C(2, 2) = GAz;
-        C(3, 3) = GJ;
-        C(4, 4) = EIy;
-        C(5, 5) = EIz;
+        Matrix C( 6, 6 );
+        CalculateConstitutiveMatrix(C);
 
         Matrix DN_DX( number_of_nodes, 1 );
+        Vector N( number_of_nodes );
 
         //reading integration points, shape function values and local gradients
-        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( mThisIntegrationMethod );
+        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( GetStiffnessIntegrationMethod() );
 
-        const GeometryType::ShapeFunctionsGradientsType& DN_De = GetGeometry().ShapeFunctionsLocalGradients( mThisIntegrationMethod );
+        const GeometryType::ShapeFunctionsGradientsType& DN_De = GetGeometry().ShapeFunctionsLocalGradients( GetStiffnessIntegrationMethod() );
 
-        const Matrix& Ncontainer = GetGeometry().ShapeFunctionsValues( mThisIntegrationMethod );
+        const Matrix& Ncontainer = GetGeometry().ShapeFunctionsValues( GetStiffnessIntegrationMethod() );
 
-        Matrix DeltaPosition(number_of_nodes, 3);
-
-        for ( unsigned int node = 0; node < number_of_nodes; ++node )
-            noalias( row( DeltaPosition, node ) ) = this->GetGeometry()[node].Coordinates()
-                            - this->GetGeometry()[node].GetInitialPosition();
-
-        typename GeometryType::JacobiansType J0;
-        J0 = this->GetGeometry().Jacobian( J0, mThisIntegrationMethod, DeltaPosition );
+        GeometryType::JacobiansType J0;
+        this->GetGeometry().Jacobian0( J0, GetStiffnessIntegrationMethod() );
 
         /////////////////////////////////////////////////////////////////////////
         //// Integration in space over quadrature points
@@ -678,7 +748,8 @@ namespace Kratos
             noalias( DN_DX ) = DN_De[PointNumber] / DetJ0;
 
             //Initializing B_Operator at the current integration point
-            CalculateBoperator( B, DN_DX, Ncontainer);
+            noalias( N ) = row( Ncontainer, PointNumber );
+            CalculateBoperator( B, DN_DX, N );
 
             //calculating weights for integration on the reference configuration
             double IntToReferenceWeight = integration_points[PointNumber].Weight();
@@ -699,6 +770,20 @@ namespace Kratos
     {
         KRATOS_TRY
 
+        CalculateGlobalStiffnessMatrix(rLeftHandSideMatrix);
+
+        KRATOS_CATCH("")
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateGlobalStiffnessMatrix(Matrix& rLeftHandSideMatrix) const
+    {
+        KRATOS_TRY
+
+        // Uniformly reduced integration (n-1 points for n nodes) to avoid shear locking
+
         unsigned int number_of_nodes = GetGeometry().size();
         unsigned int mat_size = number_of_nodes * 6;
 
@@ -709,49 +794,27 @@ namespace Kratos
         }
         noalias(rLeftHandSideMatrix) = ZeroMatrix(mat_size, mat_size);
 
-        //Initialization of local stiffness matrix
-        const double Poisson = GetProperties()[POISSON_RATIO];
-        const double Youngs  = GetProperties()[YOUNG_MODULUS];
-        const double ShearModulus = Youngs / (2.0*(1.0 + Poisson));
-
-        double const EA   = mArea * Youngs;
-        double const EIy  = mInertia_y * Youngs;
-        double const EIz  = mInertia_z * Youngs;
-        double const GJ   = mInertia_x * ShearModulus;
-        double const GAy  = mArea_y * ShearModulus;
-        double const GAz  = mArea_z * ShearModulus;
-
         //Initialize local variables
         Matrix B( 6, mat_size );
-        Matrix C = zero_matrix<double>(6, 6);
-        C(0, 0) = EA;
-        C(1, 1) = GAy;
-        C(2, 2) = GAz;
-        C(3, 3) = GJ;
-        C(4, 4) = EIy;
-        C(5, 5) = EIz;
+        Matrix C( 6, 6 );
+        CalculateConstitutiveMatrix(C);
 
         Matrix DN_DX( number_of_nodes, 1 );
+        Vector N( number_of_nodes );
         Matrix LocalMatrix(mat_size, mat_size);
         Matrix Rotation(mat_size, mat_size);
         Matrix AuxMatrix(mat_size, mat_size);
         Vector TangentialVector(3);
 
         //reading integration points, shape function values and local gradients
-        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( mThisIntegrationMethod );
+        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( GetStiffnessIntegrationMethod() );
 
-        const GeometryType::ShapeFunctionsGradientsType& DN_De = GetGeometry().ShapeFunctionsLocalGradients( mThisIntegrationMethod );
+        const GeometryType::ShapeFunctionsGradientsType& DN_De = GetGeometry().ShapeFunctionsLocalGradients( GetStiffnessIntegrationMethod() );
 
-        const Matrix& Ncontainer = GetGeometry().ShapeFunctionsValues( mThisIntegrationMethod );
+        const Matrix& Ncontainer = GetGeometry().ShapeFunctionsValues( GetStiffnessIntegrationMethod() );
 
-        Matrix DeltaPosition(number_of_nodes, 3);
-
-        for ( unsigned int node = 0; node < number_of_nodes; ++node )
-            noalias( row( DeltaPosition, node ) ) = this->GetGeometry()[node].Coordinates()
-                            - this->GetGeometry()[node].GetInitialPosition();
-
-        typename GeometryType::JacobiansType J0;
-        J0 = this->GetGeometry().Jacobian( J0, mThisIntegrationMethod, DeltaPosition );
+        GeometryType::JacobiansType J0;
+        this->GetGeometry().Jacobian0( J0, GetStiffnessIntegrationMethod() );
 
         /////////////////////////////////////////////////////////////////////////
         //// Integration in space over quadrature points
@@ -763,7 +826,8 @@ namespace Kratos
             noalias( DN_DX ) = DN_De[PointNumber] / DetJ0;
 
             // Initializing B_Operator at the current integration point
-            CalculateBoperator( B, DN_DX, Ncontainer);
+            noalias( N ) = row( Ncontainer, PointNumber );
+            CalculateBoperator( B, DN_DX, N );
 
             // calculating weights for integration on the reference configuration
             double IntToReferenceWeight = integration_points[PointNumber].Weight();
@@ -772,20 +836,11 @@ namespace Kratos
             noalias( LocalMatrix ) =
                 prod( trans(B), (IntToReferenceWeight * DetJ0) * Matrix(prod(C, B)));
 
-            // calculate tangential vector
-            noalias(TangentialVector) = ZeroVector( 3 );
-            for ( unsigned int n = 0; n < number_of_nodes; ++n )
-            {
-                TangentialVector[0] += GetGeometry()[n].X0() * DN_De[PointNumber]( n, 0 );
-                TangentialVector[1] += GetGeometry()[n].Y0() * DN_De[PointNumber]( n, 0 );
-                TangentialVector[2] += GetGeometry()[n].Z0() * DN_De[PointNumber]( n, 0 );
-            }
-            TangentialVector *= (1.0 / norm_2(TangentialVector));
-
-            // calculate the transformation matrix
+            // calculate tangential vector and the transformation matrix
+            CalculateTangentialVector(TangentialVector, DN_De[PointNumber]);
             CalculateTransformationMatrix(Rotation, TangentialVector);
 
-            // contribute to the elemental stiffness matrix
+            // contribute to the elemental stiffness matrix: K = R * K_local * R^T
             noalias(AuxMatrix) = prod(Rotation, LocalMatrix);
             noalias(rLeftHandSideMatrix) += prod(AuxMatrix, Matrix(trans(Rotation)));
         }
@@ -803,36 +858,19 @@ namespace Kratos
 
         unsigned int number_of_nodes = GetGeometry().size();
 
-        //Initialization of variables
-        Matrix LocalMatrix;
-        Matrix Rotation;
-        Matrix aux_matrix;
-        Vector LocalBody;
-        Vector CurrentDisplacement;
-
-        CurrentDisplacement.resize(6*number_of_nodes);
-        LocalMatrix.resize(6*number_of_nodes, 6*number_of_nodes, false);
-        Rotation.resize(6*number_of_nodes, 6*number_of_nodes, false);
-        aux_matrix.resize(6*number_of_nodes, 6*number_of_nodes, false);
-        rLeftHandSideMatrix.resize(6*number_of_nodes, 6*number_of_nodes, false);
-        rRightHandSideVector = ZeroVector(6*number_of_nodes);
-        LocalBody = ZeroVector(6*number_of_nodes);
+        if (rRightHandSideVector.size() != 6*number_of_nodes)
+            rRightHandSideVector.resize(6*number_of_nodes, false);
+        noalias(rRightHandSideVector) = ZeroVector(6*number_of_nodes);
 
         CalculateLeftHandSide(rLeftHandSideMatrix, rCurrentProcessInfo);
 
-        // //Calculating RHS
-        // CalculateExternalLoadVector(Rotation, LocalBody, rRightHandSideVector);
+        // NOTE: body loads are not assembled (CalculateExternalLoadVector is disabled,
+        // and it only supports 2-node elements).
 
-        for(unsigned int i = 0; i < number_of_nodes; ++i)
-        {
-            CurrentDisplacement(6*i    ) = GetGeometry()[i].GetSolutionStepValue(DISPLACEMENT_X) - mInitialDisp(i, 0);
-            CurrentDisplacement(6*i + 1) = GetGeometry()[i].GetSolutionStepValue(DISPLACEMENT_Y) - mInitialDisp(i, 1);
-            CurrentDisplacement(6*i + 2) = GetGeometry()[i].GetSolutionStepValue(DISPLACEMENT_Z) - mInitialDisp(i, 2);
-            CurrentDisplacement(6*i + 3) = GetGeometry()[i].GetSolutionStepValue(ROTATION_X) - mInitialRot(i, 0);
-            CurrentDisplacement(6*i + 4) = GetGeometry()[i].GetSolutionStepValue(ROTATION_Y) - mInitialRot(i, 1);
-            CurrentDisplacement(6*i + 5) = GetGeometry()[i].GetSolutionStepValue(ROTATION_Z) - mInitialRot(i, 2);
-        }
+        Vector CurrentDisplacement;
+        GetCurrentDisplacementVector(CurrentDisplacement);
 
+        // residual = - K * u  (linear elastic, internal forces)
         noalias(rRightHandSideVector) -= prod(rLeftHandSideMatrix, CurrentDisplacement);
 
         KRATOS_CATCH("")
@@ -841,7 +879,7 @@ namespace Kratos
     //************************************************************************************
     //************************************************************************************
 
-    void TimoshenkoBeamElement::CalculateBoperator( Matrix& B_Operator, const Matrix& DN_DX, const Matrix& Ncontainer ) const
+    void TimoshenkoBeamElement::CalculateBoperator( Matrix& B_Operator, const Matrix& DN_DX, const Vector& N ) const
     {
         KRATOS_TRY
 
@@ -849,15 +887,20 @@ namespace Kratos
 
         noalias( B_Operator ) = ZeroMatrix( 6, 6*number_of_nodes );
 
+        // generalized strains in local axes (x along the beam):
+        //   [ eps_x, gamma_xy, gamma_xz, kappa_x (twist), kappa_y, kappa_z ]
+        //   gamma_xy = dv/dx - theta_z,  gamma_xz = dw/dx + theta_y
+        // N   : shape function values at the current integration point
+        // DN_DX: shape function derivatives w.r.t. the arc length at that point
         for ( unsigned int i = 0; i < number_of_nodes; ++i )
         {
             B_Operator( 0, i*6 ) = DN_DX( i, 0 );
 
             B_Operator( 1, i*6 + 1 ) = DN_DX( i, 0 );
-            B_Operator( 1, i*6 + 5 ) = -Ncontainer(0, i);
+            B_Operator( 1, i*6 + 5 ) = -N( i );
 
             B_Operator( 2, i*6 + 2 ) = DN_DX( i, 0 );
-            B_Operator( 2, i*6 + 4 ) = Ncontainer(0, i);
+            B_Operator( 2, i*6 + 4 ) = N( i );
 
             B_Operator( 3, i*6 + 3 ) = DN_DX( i, 0 );
 
@@ -872,15 +915,178 @@ namespace Kratos
     //************************************************************************************
     //************************************************************************************
 
+    void TimoshenkoBeamElement::CalculateSectionForces( std::vector<Vector>& rSectionForces, std::vector<Matrix>& rLocalAxes ) const
+    {
+        KRATOS_TRY
+
+        //************************************************************************************
+        // Section forces by equilibrium, at the points of GetIntegrationMethod() (full rule):
+        //   P = K u     global forces exerted by the nodes on the element
+        //   F(X) = -sum_{xi_i < xi} P_i^F
+        //   M(X) = -sum_{xi_i < xi} [ P_i^M + (X_i - X) x P_i^F ]
+        // i.e. the resultants on the section face whose outward normal is the local +x axis
+        // (pointing from node 0 towards node 1); N > 0 means tension. This is exact for
+        // statics (no distributed loads on this element), also for a curved 3-node element,
+        // and independent of the shear strain field, which in the reduced-integration element
+        // is only meaningful at the reduced points. Output in local axes [N, Vy, Vz, T, My, Mz].
+        //************************************************************************************
+
+        const unsigned int number_of_nodes = GetGeometry().size();
+        const unsigned int mat_size = 6 * number_of_nodes;
+
+        const IntegrationMethod output_method = GetIntegrationMethod();
+        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( output_method );
+        const GeometryType::ShapeFunctionsGradientsType& DN_De = GetGeometry().ShapeFunctionsLocalGradients( output_method );
+        const Matrix& Ncontainer = GetGeometry().ShapeFunctionsValues( output_method );
+
+        // nodal forces on the element
+        Matrix K;
+        Vector GlobalDisplacement;
+        CalculateGlobalStiffnessMatrix(K);
+        GetCurrentDisplacementVector(GlobalDisplacement);
+        const Vector P = prod(K, GlobalDisplacement);
+
+        // natural coordinates of the nodes (Line3D2: -1, 1;  Line3D3: -1, 1, 0)
+        const double node_xi[3] = { -1.0, 1.0, 0.0 };
+
+        Matrix Rotation( mat_size, mat_size );
+        Vector TangentialVector( 3 );
+        array_1d<double, 3> X, arm, F, M, Fi;
+
+        if (rSectionForces.size() != integration_points.size())
+            rSectionForces.resize(integration_points.size());
+        if (rLocalAxes.size() != integration_points.size())
+            rLocalAxes.resize(integration_points.size());
+
+        for ( unsigned int PointNumber = 0; PointNumber < integration_points.size(); ++PointNumber )
+        {
+            const double xi = integration_points[PointNumber].X();
+
+            // position of the section (reference configuration, as used for the stiffness)
+            noalias(X) = ZeroVector(3);
+            for (unsigned int i = 0; i < number_of_nodes; ++i)
+                noalias(X) += Ncontainer(PointNumber, i) * GetGeometry()[i].GetInitialPosition().Coordinates();
+
+            // resultant of the nodal forces acting on the part [node 0, section]
+            noalias(F) = ZeroVector(3);
+            noalias(M) = ZeroVector(3);
+            for (unsigned int i = 0; i < number_of_nodes; ++i)
+            {
+                if (node_xi[i] < xi)
+                {
+                    noalias(arm) = GetGeometry()[i].GetInitialPosition().Coordinates() - X;
+                    for (unsigned int j = 0; j < 3; ++j)
+                        Fi[j] = P[6*i + j];
+                    noalias(F) += Fi;
+                    M[0] += P[6*i + 3] + arm[1]*Fi[2] - arm[2]*Fi[1];
+                    M[1] += P[6*i + 4] + arm[2]*Fi[0] - arm[0]*Fi[2];
+                    M[2] += P[6*i + 5] + arm[0]*Fi[1] - arm[1]*Fi[0];
+                }
+            }
+
+            // local axes at the section (same construction as for the stiffness)
+            CalculateTangentialVector(TangentialVector, DN_De[PointNumber]);
+            CalculateTransformationMatrix(Rotation, TangentialVector);
+            rLocalAxes[PointNumber] = subrange(Rotation, 0, 3, 0, 3);
+
+            // section resultants (face with outward normal +x), in local axes
+            if (rSectionForces[PointNumber].size() != 6)
+                rSectionForces[PointNumber].resize(6, false);
+            const array_1d<double, 3> F_local = -prod(trans(rLocalAxes[PointNumber]), F);
+            const array_1d<double, 3> M_local = -prod(trans(rLocalAxes[PointNumber]), M);
+            for (unsigned int j = 0; j < 3; ++j)
+            {
+                rSectionForces[PointNumber][j]     = F_local[j];
+                rSectionForces[PointNumber][j + 3] = M_local[j];
+            }
+        }
+
+        KRATOS_CATCH( "" )
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
     void TimoshenkoBeamElement::CalculateOnIntegrationPoints( const Variable<double>& rVariable, std::vector<double>& rValues, const ProcessInfo& rCurrentProcessInfo )
     {
-        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( mThisIntegrationMethod );
+        KRATOS_TRY
+
+        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( GetIntegrationMethod() );
 
         if (rValues.size() != integration_points.size())
             rValues.resize(integration_points.size());
 
-        for (unsigned int i = 0; i < integration_points.size(); ++i)
-            rValues[i] = 0.0;
+        if (rVariable == NORMAL_FORCE || rVariable == AXIAL_FORCE || rVariable == BENDING_MOMENT)
+        {
+            std::vector<Vector> section_forces;
+            std::vector<Matrix> local_axes;
+            CalculateSectionForces(section_forces, local_axes);
+
+            for (unsigned int i = 0; i < integration_points.size(); ++i)
+            {
+                if (rVariable == NORMAL_FORCE || rVariable == AXIAL_FORCE)
+                {
+                    // N (tension positive). In this geometrically linear element the force
+                    // normal to the cross-section and the force along the beam axis coincide;
+                    // they differ only by second-order terms (N * shear angle), which are
+                    // neglected in small-displacement Timoshenko theory.
+                    rValues[i] = section_forces[i][0];
+                }
+                else
+                {
+                    // resultant bending moment; the signed components My, Mz are
+                    // available through MOMENT (array_1d overload)
+                    const double My = section_forces[i][4];
+                    const double Mz = section_forces[i][5];
+                    rValues[i] = std::sqrt(My*My + Mz*Mz);
+                }
+            }
+        }
+        else
+        {
+            for (unsigned int i = 0; i < integration_points.size(); ++i)
+                rValues[i] = 0.0;
+        }
+
+        KRATOS_CATCH( "" )
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateOnIntegrationPoints( const Variable<array_1d<double, 3> >& rVariable, std::vector<array_1d<double, 3> >& rValues, const ProcessInfo& rCurrentProcessInfo )
+    {
+        KRATOS_TRY
+
+        const GeometryType::IntegrationPointsArrayType& integration_points = GetGeometry().IntegrationPoints( GetIntegrationMethod() );
+
+        if (rValues.size() != integration_points.size())
+            rValues.resize(integration_points.size());
+
+        if (rVariable == FORCE || rVariable == MOMENT)
+        {
+            std::vector<Vector> section_forces;
+            std::vector<Matrix> local_axes;
+            CalculateSectionForces(section_forces, local_axes);
+
+            // FORCE = (N, Vy, Vz), MOMENT = (T, My, Mz) in local axes, rotated to global axes:
+            // v_global = R * v_local, R = [e1 e2 e3] of the integration point
+            const unsigned int offset = (rVariable == FORCE) ? 0 : 3;
+            array_1d<double, 3> local_value;
+            for (unsigned int i = 0; i < integration_points.size(); ++i)
+            {
+                for (unsigned int j = 0; j < 3; ++j)
+                    local_value[j] = section_forces[i][offset + j];
+                noalias(rValues[i]) = prod(local_axes[i], local_value);
+            }
+        }
+        else
+        {
+            for (unsigned int i = 0; i < integration_points.size(); ++i)
+                noalias(rValues[i]) = ZeroVector(3);
+        }
+
+        KRATOS_CATCH( "" )
     }
 
 } // Namespace Kratos
