@@ -5,7 +5,7 @@
 *   Date:                $Date: 14/3/2021 $
 *   Revision:            $Revision: 1.4 $
 *
-*   Euler-Bernoulli beam element, 2-node (cubic Hermite) and 3-node (quintic Hermite).
+*   Euler-Bernoulli beam element, 2-node and 3-node (two straight segments, may be curved).
 *   See beam_element.h for the conventions.
 *
 * ***********************************************************/
@@ -85,8 +85,16 @@ void BeamElement::Initialize(const ProcessInfo& rCurrentProcessInfo)
     {
         noalias(mInitialDisp) = ZeroMatrix(number_of_nodes, 3);
         noalias(mInitialRot) = ZeroMatrix(number_of_nodes, 3);
+
+        mPreForces.resize(6*number_of_nodes, false);
+        noalias(mPreForces) = ZeroVector(6*number_of_nodes);
+
+        mCurrentForces.resize(6*number_of_nodes, false);
+        noalias(mCurrentForces) = ZeroVector(6*number_of_nodes);
+
+        CalculateSectionProperties();
     }
-    else // any non-zero value: stress-free reactivation in the current configuration
+    else if (rCurrentProcessInfo[RESET_CONFIGURATION] == 1) // stress-free reactivation in the current configuration
     {
         for ( unsigned int node = 0; node < number_of_nodes; ++node )
         {
@@ -96,15 +104,9 @@ void BeamElement::Initialize(const ProcessInfo& rCurrentProcessInfo)
                 mInitialRot( node, i ) = GetGeometry()[node].GetSolutionStepValue( ROTATION )[i];
             }
         }
+
+        noalias(mPreForces) = mCurrentForces;
     }
-
-    mPreForces.resize(6*number_of_nodes, false);
-    noalias(mPreForces) = ZeroVector(6*number_of_nodes);
-
-    mCurrentForces.resize(6*number_of_nodes, false);
-    noalias(mCurrentForces) = ZeroVector(6*number_of_nodes);
-
-    CalculateSectionProperties();
 
     KRATOS_CATCH("")
 }
@@ -118,7 +120,6 @@ void BeamElement::ResetConstitutiveLaw()
     KRATOS_CATCH( "" )
 }
 
-
 //************************************************************************************
 //************************************************************************************
 
@@ -126,7 +127,6 @@ void BeamElement::InitializeSolutionStep(const ProcessInfo& CurrentProcessInfo)
 {
 
 }
-
 //************************************************************************************
 //************************************************************************************
 
@@ -136,6 +136,7 @@ void BeamElement::FinalizeSolutionStep(const ProcessInfo& CurrentProcessInfo)
 
 //************************************************************************************
 //************************************************************************************
+
 
 void BeamElement::CalculateAll(MatrixType& rLeftHandSideMatrix,
                                VectorType& rRightHandSideVector, const ProcessInfo& rCurrentProcessInfo,
@@ -215,8 +216,8 @@ void BeamElement::EquationIdVector(EquationIdVectorType& rResult,
 //************************************************************************************
 //************************************************************************************
 
-void BeamElement::GetDofList(DofsVectorType& ElementalDofList,
-                             const ProcessInfo& CurrentProcessInfo) const
+void BeamElement::GetDofList(DofsVectorType& ElementalDofList,const ProcessInfo&
+                             CurrentProcessInfo) const
 {
     ElementalDofList.resize(0);
 
@@ -236,21 +237,10 @@ void BeamElement::GetDofList(DofsVectorType& ElementalDofList,
 
 void BeamElement::CalculateLHS(Matrix& rLeftHandSideMatrix)
 {
-    const unsigned int mat_size = 6*GetGeometry().size();
-
-    Matrix LocalMatrix(mat_size, mat_size);
-    Matrix Rotation(mat_size, mat_size);
-    Matrix aux_matrix(mat_size, mat_size);
-
-    if (rLeftHandSideMatrix.size1() != mat_size || rLeftHandSideMatrix.size2() != mat_size)
-        rLeftHandSideMatrix.resize(mat_size, mat_size, false);
-
-    // local stiffness including the optional rotational (torsional) foundation stiffness
-    CalculateLocalMatrix(LocalMatrix, true);
-    CalculateTransformationMatrix(Rotation);
-    noalias(aux_matrix) = prod(Rotation, LocalMatrix);
-    noalias(rLeftHandSideMatrix)= prod(aux_matrix, Matrix(trans(Rotation)));
+    // global stiffness including the optional rotational (torsional) foundation stiffness
+    CalculateGlobalStiffness(rLeftHandSideMatrix, true);
 }
+
 
 //************************************************************************************
 //************************************************************************************
@@ -258,27 +248,23 @@ void BeamElement::CalculateRHS(Vector& rRightHandSideVector)
 {
     const unsigned int mat_size = 6*GetGeometry().size();
 
-    Matrix Rotation(mat_size, mat_size);
-    Matrix GlobalMatrix;
-    Vector LocalBody;
-    Vector CurrentDisplacement;
-
     if (rRightHandSideVector.size() != mat_size)
         rRightHandSideVector.resize(mat_size, false);
 
     // external (body) forces
-    CalculateTransformationMatrix(Rotation);
-    CalculateLocalBodyForce(LocalBody);
-    noalias(rRightHandSideVector) = prod(Rotation, LocalBody);
+    CalculateGlobalBodyForce(rRightHandSideVector);
 
     // internal forces
+    Matrix GlobalMatrix;
+    Vector CurrentDisplacement;
     GetCurrentDisplacementVector(CurrentDisplacement);
-    CalculateLHS(GlobalMatrix);
+    CalculateGlobalStiffness(GlobalMatrix, true);
     noalias(mCurrentForces) = prod(GlobalMatrix, CurrentDisplacement);
 
     noalias(rRightHandSideVector) -= mCurrentForces;
     noalias(rRightHandSideVector) += mPreForces;
 }
+
 
 //************************************************************************************
 //************************************************************************************
@@ -291,6 +277,7 @@ void BeamElement::CalculateLeftHandSide(MatrixType& rLeftHandSideMatrix, const P
     CalculateAll(rLeftHandSideMatrix, temp, rCurrentProcessInfo, CalculateStiffnessMatrixFlag, CalculateResidualVectorFlag);
 }
 
+
 //************************************************************************************
 //************************************************************************************
 
@@ -300,12 +287,19 @@ void BeamElement::CalculateSectionProperties()
 
     ReadSectionProperties(mArea, mInertia_x, mInertia_y, mInertia_z);
 
-    // validate the reference geometry once at initialization (zero length, straightness,
-    // middle node position); the geometry itself is recomputed wherever it is needed
+    // validate the reference geometry once at initialization (zero-length segments);
+    // the geometry itself is recomputed wherever it is needed
+    std::vector<array_1d<double, 3> > X;
+    GetReferencePositions(X);
+
     Matrix local_axes;
-    Vector nodal_coordinates;
     double length;
-    CalculateReferenceGeometry(local_axes, nodal_coordinates, length);
+    for (unsigned int k = 0; k < NumberOfSegments(); ++k)
+    {
+        unsigned int a, b;
+        GetSegmentNodes(k, a, b);
+        CalculateSegmentGeometry(X[a], X[b], local_axes, length);
+    }
 
     KRATOS_CATCH( "" )
 }
@@ -384,36 +378,60 @@ void BeamElement::ReadSectionProperties(double& rArea, double& rInertia_x, doubl
 //************************************************************************************
 //************************************************************************************
 
-void BeamElement::CalculateReferenceGeometry(Matrix& rLocalAxes, Vector& rNodalCoordinates, double& rLength) const
+void BeamElement::GetReferencePositions(std::vector<array_1d<double, 3> >& rX) const
+{
+    // reference (stress-free) positions: X0 + mInitialDisp
+    const unsigned int number_of_nodes = GetGeometry().size();
+    const bool has_initial_disp = (mInitialDisp.size1() == number_of_nodes && mInitialDisp.size2() == 3);
+
+    rX.resize(number_of_nodes);
+    for (unsigned int i = 0; i < number_of_nodes; ++i)
+    {
+        rX[i][0] = GetGeometry()[i].X0() + (has_initial_disp ? mInitialDisp(i, 0) : 0.0);
+        rX[i][1] = GetGeometry()[i].Y0() + (has_initial_disp ? mInitialDisp(i, 1) : 0.0);
+        rX[i][2] = GetGeometry()[i].Z0() + (has_initial_disp ? mInitialDisp(i, 2) : 0.0);
+    }
+}
+
+//************************************************************************************
+//************************************************************************************
+
+void BeamElement::GetSegmentNodes(const unsigned int Segment, unsigned int& rNodeA, unsigned int& rNodeB) const
+{
+    // Line3D2: one segment 0 -> 1
+    // Line3D3: two segments 0 -> 2 (middle node) and 2 -> 1
+    if (GetGeometry().size() == 2)
+    {
+        rNodeA = 0; rNodeB = 1;
+    }
+    else if (Segment == 0)
+    {
+        rNodeA = 0; rNodeB = 2;
+    }
+    else
+    {
+        rNodeA = 2; rNodeB = 1;
+    }
+}
+
+//************************************************************************************
+//************************************************************************************
+
+void BeamElement::CalculateSegmentGeometry(const array_1d<double, 3>& rXa, const array_1d<double, 3>& rXb,
+        Matrix& rLocalAxes, double& rLength) const
 {
     KRATOS_TRY
 
-    const unsigned int number_of_nodes = GetGeometry().size();
-
-    //***************************************************************
-    // reference geometry (the stress-free configuration)
-    //***************************************************************
-    std::vector<array_1d<double, 3> > X(number_of_nodes);
-    for (unsigned int i = 0; i < number_of_nodes; ++i)
-    {
-        X[i][0] = GetGeometry()[i].X0() + mInitialDisp(i, 0);
-        X[i][1] = GetGeometry()[i].Y0() + mInitialDisp(i, 1);
-        X[i][2] = GetGeometry()[i].Z0() + mInitialDisp(i, 2);
-    }
-
-    // nodes 0 and 1 are the end nodes (Line3D2 and Line3D3), node 2 is the middle node
-    array_1d<double, 3> axis = X[1] - X[0];
+    array_1d<double, 3> axis = rXb - rXa;
     rLength = norm_2(axis);
 
     if (rLength == 0.00)
-        KRATOS_ERROR << "Zero length found in element #" << this->Id();
+        KRATOS_ERROR << "Zero length segment found in element #" << this->Id();
 
     axis /= rLength;
 
-    //***************************************************************
     // local axes (columns = e1, e2, e3). Tolerance and atan2 instead of exact comparisons
-    // with zero, so the axes of (nearly) vertical members do not depend on round-off.
-    //***************************************************************
+    // with zero, so the axes of (nearly) vertical segments do not depend on round-off.
     const double nx = axis[0], ny = axis[1], nz = axis[2];
     const double theta = (std::sqrt(nx*nx + ny*ny) < 1.0e-10) ? 0.0 : std::atan2(ny, nx);
 
@@ -424,278 +442,189 @@ void BeamElement::CalculateReferenceGeometry(Matrix& rLocalAxes, Vector& rNodalC
     rLocalAxes(1, 0) = ny;  rLocalAxes(1, 1) =  std::cos(theta);  rLocalAxes(1, 2) = -nz*std::sin(theta);
     rLocalAxes(2, 0) = nz;  rLocalAxes(2, 1) =  0.0;              rLocalAxes(2, 2) =  nx*std::cos(theta) + ny*std::sin(theta);
 
-    //***************************************************************
-    // normalized axial positions t_i = s_i / L of the nodes, straightness check
-    //***************************************************************
-    if (rNodalCoordinates.size() != number_of_nodes)
-        rNodalCoordinates.resize(number_of_nodes, false);
-
-    for (unsigned int i = 0; i < number_of_nodes; ++i)
-    {
-        const array_1d<double, 3> d = X[i] - X[0];
-        const double s = inner_prod(d, axis);
-        const array_1d<double, 3> offset = d - s*axis;
-        if (norm_2(offset) > 1.0e-6*rLength)
-            KRATOS_ERROR << "BeamElement #" << Id() << " must be straight: node " << GetGeometry()[i].Id()
-                         << " is " << norm_2(offset) << " off the element axis";
-        rNodalCoordinates[i] = s / rLength;
-    }
-
-    if (number_of_nodes == 3 && (rNodalCoordinates[2] < 1.0e-3 || rNodalCoordinates[2] > 1.0 - 1.0e-3))
-        KRATOS_ERROR << "BeamElement #" << Id() << ": the middle node must lie between the end nodes";
-
     KRATOS_CATCH( "" )
 }
 
 //************************************************************************************
 //************************************************************************************
 
-void BeamElement::CalculateInterpolationCoefficients(const Vector& rNodalCoordinates, Matrix& rHermite, Matrix& rLagrange) const
+void BeamElement::CalculateSegmentLocalStiffness(const double L, bool IncludeRotationalStiffness, Matrix& rK) const
 {
     KRATOS_TRY
 
-    //***************************************************************
-    // interpolation in the normalized coordinate t = s/L in [0, 1]
-    // Hermite: dofs (w_i, dw/dt_i), degree 2n-1;  Lagrange: dofs u_i, degree n-1
-    // Computed on the fly (cheap: one 2n x 2n and one n x n inversion)
-    //***************************************************************
-    const unsigned int number_of_nodes = GetGeometry().size();
-    const unsigned int mh = 2*number_of_nodes;
-
-    Matrix H(mh, mh);
-    Matrix V(number_of_nodes, number_of_nodes);
-    for (unsigned int i = 0; i < number_of_nodes; ++i)
-    {
-        const double ti = rNodalCoordinates[i];
-        for (unsigned int k = 0; k < mh; ++k)
-        {
-            H(2*i, k)   = std::pow(ti, k);
-            H(2*i+1, k) = (k == 0) ? 0.0 : k*std::pow(ti, k-1);
-        }
-        for (unsigned int k = 0; k < number_of_nodes; ++k)
-            V(i, k) = std::pow(ti, k);
-    }
-
-    double det;
-    if (rHermite.size1() != mh || rHermite.size2() != mh)
-        rHermite.resize(mh, mh, false);
-    MathUtils<double>::InvertMatrix(H, rHermite, det);
-
-    if (rLagrange.size1() != number_of_nodes || rLagrange.size2() != number_of_nodes)
-        rLagrange.resize(number_of_nodes, number_of_nodes, false);
-    MathUtils<double>::InvertMatrix(V, rLagrange, det);
-
-    KRATOS_CATCH( "" )
-}
-
-//************************************************************************************
-//************************************************************************************
-
-double BeamElement::EvaluatePolynomial(const Matrix& rCoefficients, const unsigned int Column,
-                                       const double t, const unsigned int Derivative)
-{
-    double value = 0.0;
-    for (unsigned int k = Derivative; k < rCoefficients.size1(); ++k)
-    {
-        double factor = 1.0;
-        for (unsigned int j = 0; j < Derivative; ++j)
-            factor *= static_cast<double>(k - j);
-        value += rCoefficients(k, Column) * factor * std::pow(t, k - Derivative);
-    }
-    return value;
-}
-
-//************************************************************************************
-//************************************************************************************
-
-void BeamElement::CalculateShapeFunctions(const double t, const Matrix& rHermite, const Matrix& rLagrange,
-        Vector& La, Vector& dLa, Vector& Hv, Vector& Hs, Vector& d2Hv, Vector& d2Hs) const
-{
-    // all derivatives are with respect to t = s/L
-    const unsigned int number_of_nodes = GetGeometry().size();
-
-    for (Vector* p : {&La, &dLa, &Hv, &Hs, &d2Hv, &d2Hs})
-        if (p->size() != number_of_nodes)
-            p->resize(number_of_nodes, false);
-
-    for (unsigned int i = 0; i < number_of_nodes; ++i)
-    {
-        La[i]   = EvaluatePolynomial(rLagrange, i, t, 0);
-        dLa[i]  = EvaluatePolynomial(rLagrange, i, t, 1);
-        Hv[i]   = EvaluatePolynomial(rHermite, 2*i,   t, 0);
-        Hs[i]   = EvaluatePolynomial(rHermite, 2*i+1, t, 0);
-        d2Hv[i] = EvaluatePolynomial(rHermite, 2*i,   t, 2);
-        d2Hs[i] = EvaluatePolynomial(rHermite, 2*i+1, t, 2);
-    }
-}
-
-//************************************************************************************
-//************************************************************************************
-
-void BeamElement::CalculateLocalMatrix(Matrix& LocalMatrix, bool IncludeRotationalStiffness) const
-{
-    KRATOS_TRY
-
-    const unsigned int number_of_nodes = GetGeometry().size();
-    const unsigned int mat_size = 6*number_of_nodes;
-
-    if(LocalMatrix.size1() != mat_size || LocalMatrix.size2() != mat_size)
-        LocalMatrix.resize(mat_size, mat_size, false);
-    noalias(LocalMatrix) = ZeroMatrix(mat_size, mat_size);
+    // exact stiffness of a straight prismatic Euler-Bernoulli segment (cubic Hermite bending)
+    // local dofs: node a (0..5), node b (6..11), each (u, v, w, theta_x, theta_y, theta_z)
+    if (rK.size1() != 12 || rK.size2() != 12)
+        rK.resize(12, 12, false);
+    noalias(rK) = ZeroMatrix(12, 12);
 
     const double Poisson = GetProperties()[POISSON_RATIO];
     const double Youngs  = GetProperties()[YOUNG_MODULUS];
     const double ShearModulus = Youngs /(2.0*(1.0 + Poisson));
 
-    // generalized strains: [ du/dx, dtheta_x/dx, dtheta_y/dx = -w'', dtheta_z/dx = v'' ]
-    Matrix D = ZeroMatrix(4, 4);
-    D(0, 0) = mArea          * Youngs;        // EA
-    D(1, 1) = mInertia_x     * ShearModulus;  // GJ
-    D(2, 2) = mInertia_y     * Youngs;        // EI_y, bending in the x-z plane
-    D(3, 3) = mInertia_z     * Youngs;        // EI_z, bending in the x-y plane
+    const double EA  = mArea      * Youngs;
+    const double GJ  = mInertia_x * ShearModulus;
+    const double EIy = mInertia_y * Youngs;     // bending in the x-z plane (w, theta_y = -w')
+    const double EIz = mInertia_z * Youngs;     // bending in the x-y plane (v, theta_z =  v')
 
-    double Kr = 0.0;
+    const double LL = L*L, LLL = L*L*L;
+
+    auto set = [&rK](unsigned int i, unsigned int j, double value) { rK(i, j) = value; rK(j, i) = value; };
+
+    // axial
+    set(0, 0,  EA/L);  set(6, 6, EA/L);  set(0, 6, -EA/L);
+
+    // torsion
+    set(3, 3,  GJ/L);  set(9, 9, GJ/L);  set(3, 9, -GJ/L);
+
+    // bending in the x-y plane: dofs v_a(1), theta_z_a(5), v_b(7), theta_z_b(11)
+    set(1, 1,   12*EIz/LLL);  set(1, 5,   6*EIz/LL);  set(1, 7, -12*EIz/LLL);  set(1, 11,  6*EIz/LL);
+    set(5, 5,    4*EIz/L);    set(5, 7,  -6*EIz/LL);  set(5, 11,  2*EIz/L);
+    set(7, 7,   12*EIz/LLL);  set(7, 11, -6*EIz/LL);
+    set(11, 11,  4*EIz/L);
+
+    // bending in the x-z plane: dofs w_a(2), theta_y_a(4), w_b(8), theta_y_b(10)
+    set(2, 2,   12*EIy/LLL);  set(2, 4,  -6*EIy/LL);  set(2, 8, -12*EIy/LLL);  set(2, 10, -6*EIy/LL);
+    set(4, 4,    4*EIy/L);    set(4, 8,   6*EIy/LL);  set(4, 10,  2*EIy/L);
+    set(8, 8,   12*EIy/LLL);  set(8, 10,  6*EIy/LL);
+    set(10, 10,  4*EIy/L);
+
+    // distributed rotational (torsional) foundation: Kr * int theta_x^2 dx, linear theta_x
     if (IncludeRotationalStiffness && GetProperties().Has(ROTATIONAL_STIFFNESS))
-        Kr = GetProperties()[ROTATIONAL_STIFFNESS];
-
-    Matrix B(4, mat_size);
-    Matrix DB(4, mat_size);
-    Vector La, dLa, Hv, Hs, d2Hv, d2Hs;
-    Matrix local_axes, hermite, lagrange;
-    Vector nodal_coordinates;
-    double length;
-    CalculateReferenceGeometry(local_axes, nodal_coordinates, length);
-    CalculateInterpolationCoefficients(nodal_coordinates, hermite, lagrange);
-
-    const double L  = length;
-    const double LL = length*length;
-
-    const GeometryType::IntegrationPointsArrayType& integration_points =
-                    GetGeometry().IntegrationPoints( GetIntegrationMethod() );
-
-    for (unsigned int g = 0; g < integration_points.size(); ++g)
     {
-        const double t = 0.5*(integration_points[g].X() + 1.0);
-        const double weight = integration_points[g].Weight() * 0.5*L;
-
-        CalculateShapeFunctions(t, hermite, lagrange, La, dLa, Hv, Hs, d2Hv, d2Hs);
-
-        noalias(B) = ZeroMatrix(4, mat_size);
-        for (unsigned int i = 0; i < number_of_nodes; ++i)
-        {
-            B(0, 6*i)   =  dLa[i] / L;      // axial strain
-            B(1, 6*i+3) =  dLa[i] / L;      // twist
-            B(2, 6*i+2) = -d2Hv[i] / LL;    // theta_y' = -w''
-            B(2, 6*i+4) =  d2Hs[i] / L;     //   (w slope dof is -theta_y)
-            B(3, 6*i+1) =  d2Hv[i] / LL;    // theta_z' =  v''
-            B(3, 6*i+5) =  d2Hs[i] / L;     //   (v slope dof is  theta_z)
-        }
-
-        noalias(DB) = prod(D, B);
-        noalias(LocalMatrix) += weight * prod(trans(B), DB);
-
-        // distributed rotational (torsional) foundation: Kr * int theta_x^2 dx
-        if (Kr != 0.0)
-        {
-            for (unsigned int i = 0; i < number_of_nodes; ++i)
-                for (unsigned int j = 0; j < number_of_nodes; ++j)
-                    LocalMatrix(6*i+3, 6*j+3) += weight * Kr * La[i] * La[j];
-        }
+        const double Kr = GetProperties()[ROTATIONAL_STIFFNESS];
+        rK(3, 3) += Kr*L/3.0;  rK(9, 9) += Kr*L/3.0;
+        rK(3, 9) += Kr*L/6.0;  rK(9, 3) += Kr*L/6.0;
     }
 
     KRATOS_CATCH("")
 }
 
-//*****************************************************************************
-//*****************************************************************************
-void BeamElement::CalculateTransformationMatrix(Matrix& Rotation) const
+//************************************************************************************
+//************************************************************************************
+
+void BeamElement::CalculateSegmentLocalLoad(const double L, const array_1d<double, 3>& rLocalLoad, Vector& rF) const
+{
+    // consistent nodal loads of a uniform load per unit length (local axes) on a segment
+    if (rF.size() != 12)
+        rF.resize(12, false);
+    noalias(rF) = ZeroVector(12);
+
+    const double qx = rLocalLoad[0], qy = rLocalLoad[1], qz = rLocalLoad[2];
+    const double LL = L*L;
+
+    rF[0] = rF[6] = qx*L/2.0;                       // axial
+    rF[1] = rF[7] = qy*L/2.0;                       // v
+    rF[5]  =  qy*LL/12.0;   rF[11] = -qy*LL/12.0;   // theta_z = v'
+    rF[2] = rF[8] = qz*L/2.0;                       // w
+    rF[4]  = -qz*LL/12.0;   rF[10] =  qz*LL/12.0;   // theta_y = -w'
+}
+
+//************************************************************************************
+//************************************************************************************
+
+void BeamElement::CalculateGlobalStiffness(Matrix& rK, bool IncludeRotationalStiffness) const
 {
     KRATOS_TRY
 
     const unsigned int mat_size = 6*GetGeometry().size();
 
-    if (Rotation.size1() != mat_size || Rotation.size2() != mat_size)
-        Rotation.resize(mat_size, mat_size, false);
-    noalias(Rotation) = ZeroMatrix(mat_size, mat_size);
+    if (rK.size1() != mat_size || rK.size2() != mat_size)
+        rK.resize(mat_size, mat_size, false);
+    noalias(rK) = ZeroMatrix(mat_size, mat_size);
 
-    Matrix local_axes;
-    Vector nodal_coordinates;
-    double length;
-    CalculateReferenceGeometry(local_axes, nodal_coordinates, length);
+    std::vector<array_1d<double, 3> > X;
+    GetReferencePositions(X);
 
-    // block diagonal, columns of every block = local axes (global = Rotation * local)
-    for (unsigned int kk = 0; kk < mat_size; kk += 3)
-        for (unsigned int i = 0; i < 3; ++i)
-            for (unsigned int j = 0; j < 3; ++j)
-                Rotation(i+kk, j+kk) = local_axes(i, j);
+    Matrix local_axes, K_local, R(12, 12), aux(12, 12), K_segment(12, 12);
+    double L;
+
+    for (unsigned int k = 0; k < NumberOfSegments(); ++k)
+    {
+        unsigned int a, b;
+        GetSegmentNodes(k, a, b);
+        CalculateSegmentGeometry(X[a], X[b], local_axes, L);
+        CalculateSegmentLocalStiffness(L, IncludeRotationalStiffness, K_local);
+
+        // K_segment = R K_local R^T, R = blockdiag(axes, axes, axes, axes)
+        noalias(R) = ZeroMatrix(12, 12);
+        for (unsigned int kk = 0; kk < 12; kk += 3)
+            for (unsigned int i = 0; i < 3; ++i)
+                for (unsigned int j = 0; j < 3; ++j)
+                    R(kk + i, kk + j) = local_axes(i, j);
+        noalias(aux) = prod(R, K_local);
+        noalias(K_segment) = prod(aux, trans(R));
+
+        // assemble into the element dofs
+        const unsigned int index[2] = { 6*a, 6*b };
+        for (unsigned int I = 0; I < 2; ++I)
+            for (unsigned int J = 0; J < 2; ++J)
+                for (unsigned int i = 0; i < 6; ++i)
+                    for (unsigned int j = 0; j < 6; ++j)
+                        rK(index[I] + i, index[J] + j) += K_segment(6*I + i, 6*J + j);
+    }
 
     KRATOS_CATCH("")
 }
 
 //************************************************************************************
 //************************************************************************************
-void BeamElement::CalculateDistributedLoad(const Matrix& rLocalAxes, array_1d<double, 3>& rLocalLoad) const
+
+void BeamElement::CalculateDistributedLoad(array_1d<double, 3>& rGlobalLoad) const
 {
-    // distributed load per unit length in local axes: A * (rho * g + b)
-    array_1d<double, 3> q = ZeroVector(3);
+    // distributed load per unit length in global axes: A * (rho * g + b)
+    noalias(rGlobalLoad) = ZeroVector(3);
 
     const double density = GetProperties().Has(DENSITY) ? GetProperties()[DENSITY] : 0.0;
     if (GetProperties().Has(GRAVITY))
-        noalias(q) += density * GetProperties()[GRAVITY];
+        noalias(rGlobalLoad) += density * GetProperties()[GRAVITY];
     if (GetProperties().Has(BODY_FORCE))
-        noalias(q) += GetProperties()[BODY_FORCE];
-    q *= mArea;
-
-    noalias(rLocalLoad) = prod(trans(rLocalAxes), q);
+        noalias(rGlobalLoad) += GetProperties()[BODY_FORCE];
+    rGlobalLoad *= mArea;
 }
 
 //************************************************************************************
 //************************************************************************************
-void BeamElement::CalculateLocalBodyForce(Vector& rLocalBody) const
+
+void BeamElement::CalculateGlobalBodyForce(Vector& rGlobalBody) const
 {
     KRATOS_TRY
 
-    // consistent nodal loads: f = int N^T q dx, with the same interpolation as the stiffness
-    const unsigned int number_of_nodes = GetGeometry().size();
+    const unsigned int mat_size = 6*GetGeometry().size();
 
-    if (rLocalBody.size() != 6*number_of_nodes)
-        rLocalBody.resize(6*number_of_nodes, false);
-    noalias(rLocalBody) = ZeroVector(6*number_of_nodes);
-
-    Matrix local_axes, hermite, lagrange;
-    Vector nodal_coordinates;
-    double length;
-    CalculateReferenceGeometry(local_axes, nodal_coordinates, length);
+    if (rGlobalBody.size() != mat_size)
+        rGlobalBody.resize(mat_size, false);
+    noalias(rGlobalBody) = ZeroVector(mat_size);
 
     array_1d<double, 3> q;
-    CalculateDistributedLoad(local_axes, q);
+    CalculateDistributedLoad(q);
 
     if (norm_2(q) == 0.0)
         return;
 
-    CalculateInterpolationCoefficients(nodal_coordinates, hermite, lagrange);
+    std::vector<array_1d<double, 3> > X;
+    GetReferencePositions(X);
 
-    const double L = length;
-    Vector La, dLa, Hv, Hs, d2Hv, d2Hs;
+    Matrix local_axes;
+    Vector f_local;
+    double L;
 
-    const GeometryType::IntegrationPointsArrayType& integration_points =
-                    GetGeometry().IntegrationPoints( GetIntegrationMethod() );
-
-    for (unsigned int g = 0; g < integration_points.size(); ++g)
+    for (unsigned int k = 0; k < NumberOfSegments(); ++k)
     {
-        const double t = 0.5*(integration_points[g].X() + 1.0);
-        const double weight = integration_points[g].Weight() * 0.5*L;
+        unsigned int a, b;
+        GetSegmentNodes(k, a, b);
+        CalculateSegmentGeometry(X[a], X[b], local_axes, L);
 
-        CalculateShapeFunctions(t, hermite, lagrange, La, dLa, Hv, Hs, d2Hv, d2Hs);
+        const array_1d<double, 3> q_local = prod(trans(local_axes), q);
+        CalculateSegmentLocalLoad(L, q_local, f_local);
 
-        for (unsigned int i = 0; i < number_of_nodes; ++i)
-        {
-            rLocalBody[6*i]   += weight * La[i] * q[0];
-            rLocalBody[6*i+1] += weight * Hv[i] * q[1];
-            rLocalBody[6*i+5] += weight * L * Hs[i] * q[1];
-            rLocalBody[6*i+2] += weight * Hv[i] * q[2];
-            rLocalBody[6*i+4] -= weight * L * Hs[i] * q[2];
-        }
+        // rotate every 3-block to global axes and assemble
+        const unsigned int index[2] = { 6*a, 6*b };
+        for (unsigned int I = 0; I < 2; ++I)
+            for (unsigned int block = 0; block < 2; ++block)
+                for (unsigned int i = 0; i < 3; ++i)
+                    for (unsigned int j = 0; j < 3; ++j)
+                        rGlobalBody[index[I] + 3*block + i] += local_axes(i, j) * f_local[6*I + 3*block + j];
     }
 
     KRATOS_CATCH("")
@@ -729,9 +658,9 @@ void BeamElement::CalculateMassMatrix(MatrixType& rMassMatrix, const ProcessInfo
 {
     KRATOS_TRY
 
-    // lumped translational mass, m_i = rho * A * int N_i dx; no rotational inertia
-    const unsigned int number_of_nodes = GetGeometry().size();
-    const unsigned int mat_size = 6*number_of_nodes;
+    // lumped translational mass, half of every segment's mass rho*A*L to each of its nodes;
+    // no rotational inertia
+    const unsigned int mat_size = 6*GetGeometry().size();
 
     if (rMassMatrix.size1() != mat_size || rMassMatrix.size2() != mat_size)
         rMassMatrix.resize(mat_size, mat_size, false);
@@ -739,28 +668,25 @@ void BeamElement::CalculateMassMatrix(MatrixType& rMassMatrix, const ProcessInfo
 
     const double mass_per_length = mArea * GetProperties()[DENSITY];
 
-    Vector La, dLa, Hv, Hs, d2Hv, d2Hs;
-    Matrix local_axes, hermite, lagrange;
-    Vector nodal_coordinates;
-    double length;
-    CalculateReferenceGeometry(local_axes, nodal_coordinates, length);
-    CalculateInterpolationCoefficients(nodal_coordinates, hermite, lagrange);
-    Vector lumped_mass = ZeroVector(number_of_nodes);
+    std::vector<array_1d<double, 3> > X;
+    GetReferencePositions(X);
 
-    const GeometryType::IntegrationPointsArrayType& integration_points =
-                    GetGeometry().IntegrationPoints( GetIntegrationMethod() );
+    Matrix local_axes;
+    double L;
 
-    for (unsigned int g = 0; g < integration_points.size(); ++g)
+    for (unsigned int k = 0; k < NumberOfSegments(); ++k)
     {
-        const double t = 0.5*(integration_points[g].X() + 1.0);
-        const double weight = integration_points[g].Weight() * 0.5*length;
-        CalculateShapeFunctions(t, hermite, lagrange, La, dLa, Hv, Hs, d2Hv, d2Hs);
-        noalias(lumped_mass) += (weight * mass_per_length) * La;
-    }
+        unsigned int a, b;
+        GetSegmentNodes(k, a, b);
+        CalculateSegmentGeometry(X[a], X[b], local_axes, L);
 
-    for (unsigned int i = 0; i < number_of_nodes; ++i)
+        const double nodal_mass = 0.5 * mass_per_length * L;
         for (unsigned int j = 0; j < 3; ++j)
-            rMassMatrix(6*i + j, 6*i + j) = lumped_mass[i];
+        {
+            rMassMatrix(6*a + j, 6*a + j) += nodal_mass;
+            rMassMatrix(6*b + j, 6*b + j) += nodal_mass;
+        }
+    }
 
     KRATOS_CATCH("")
 }
@@ -886,11 +812,14 @@ void BeamElement::CalculateSectionForces(std::vector<array_1d<double, 3> >& rFor
     KRATOS_TRY
 
     //************************************************************************************
-    // Section forces by equilibrium of the part [0, s] of the element:
-    //   P = K_beam u - f_body - f_pre      (local forces exerted by the nodes on the element)
-    //   F(s) = -( sum_{s_i < s} P_i^F + q s )
-    //   M(s) = -( sum_{s_i < s} [ P_i^M + (s_i - s) e1 x P_i^F ] - s^2/2 e1 x q )
-    // This is exact for the Bernoulli beam under the uniform body load, for both 2 and 3 nodes.
+    // Section forces by equilibrium of the part of the element between node 0 and the section,
+    // in global coordinates (valid for the kinked two-segment 3-node element):
+    //   P = K_beam u - f_body - f_pre        (global forces exerted by the nodes on the element)
+    //   F(X) = -( sum_{nodes before X} P_i^F + q * l )
+    //   M(X) = -( sum_{nodes before X} [ P_i^M + (X_i - X) x P_i^F ] + sum_pieces (c - X) x q l )
+    // l = path length from node 0 to X, pieces = straight parts of that path with centroids c.
+    // The result is the resultant on the section face whose outward normal is the local +x axis
+    // (N > 0: tension). This is exact for the beam under the uniform body load.
     // The rotational foundation is treated as a support (not part of K_beam), so the torque is
     // the torque carried by the section.
     //************************************************************************************
@@ -898,30 +827,31 @@ void BeamElement::CalculateSectionForces(std::vector<array_1d<double, 3> >& rFor
     const unsigned int number_of_nodes = GetGeometry().size();
     const unsigned int mat_size = 6*number_of_nodes;
 
-    Matrix LocalMatrix, Rotation;
-    Vector GlobalDisplacement, LocalBody;
-    CalculateLocalMatrix(LocalMatrix, false);
-    CalculateTransformationMatrix(Rotation);
-    GetCurrentDisplacementVector(GlobalDisplacement);
-    CalculateLocalBodyForce(LocalBody);
+    Matrix K;
+    Vector u, f_body;
+    CalculateGlobalStiffness(K, false);
+    GetCurrentDisplacementVector(u);
+    CalculateGlobalBodyForce(f_body);
 
-    Vector GlobalPreForces = ZeroVector(mat_size);
+    Vector P = prod(K, u);
+    noalias(P) -= f_body;
     if (mPreForces.size() == mat_size)
-        noalias(GlobalPreForces) = mPreForces;
-
-    const Vector LocalDisplacement = prod(trans(Rotation), GlobalDisplacement);
-    const Vector LocalPreForces = prod(trans(Rotation), GlobalPreForces);
-    Vector P = prod(LocalMatrix, LocalDisplacement);
-    noalias(P) -= LocalBody;
-    noalias(P) -= LocalPreForces;
-
-    Matrix local_axes;
-    Vector nodal_coordinates;
-    double length;
-    CalculateReferenceGeometry(local_axes, nodal_coordinates, length);
+        noalias(P) -= mPreForces;
 
     array_1d<double, 3> q;
-    CalculateDistributedLoad(local_axes, q);
+    CalculateDistributedLoad(q);
+
+    std::vector<array_1d<double, 3> > X;
+    GetReferencePositions(X);
+
+    auto cross = [](const array_1d<double, 3>& a, const array_1d<double, 3>& b)
+    {
+        array_1d<double, 3> c;
+        c[0] = a[1]*b[2] - a[2]*b[1];
+        c[1] = a[2]*b[0] - a[0]*b[2];
+        c[2] = a[0]*b[1] - a[1]*b[0];
+        return c;
+    };
 
     const GeometryType::IntegrationPointsArrayType& integration_points =
                     GetGeometry().IntegrationPoints( GetIntegrationMethod() );
@@ -931,45 +861,70 @@ void BeamElement::CalculateSectionForces(std::vector<array_1d<double, 3> >& rFor
     if (rMoments.size() != integration_points.size())
         rMoments.resize(integration_points.size());
 
+    Matrix local_axes;
+    double L;
+    array_1d<double, 3> Xp, F, M, Fi, arm, p0, p1;
+
     for (unsigned int g = 0; g < integration_points.size(); ++g)
     {
-        const double s = 0.5*(integration_points[g].X() + 1.0) * length;
+        // segment containing the point and position along it:
+        // 2 nodes: xi in [-1, 1] -> segment 0;  3 nodes: xi < 0 -> segment 0 (0 -> 2), xi > 0 -> segment 1 (2 -> 1)
+        const double xi = integration_points[g].X();
+        unsigned int k;
+        double tau;
+        if (number_of_nodes == 2)  { k = 0; tau = 0.5*(xi + 1.0); }
+        else if (xi < 0.0)         { k = 0; tau = xi + 1.0; }
+        else                       { k = 1; tau = xi; }
 
-        // resultant of the loads acting on [0, s], moments about the section centroid
-        array_1d<double, 3> F = s * q;
-        array_1d<double, 3> M;
-        M[0] = 0.0;
-        M[1] =  0.5*s*s*q[2];    // -s^2/2 * (e1 x q), e1 x q = (0, -q_z, q_y)
-        M[2] = -0.5*s*s*q[1];
+        unsigned int a, b;
+        GetSegmentNodes(k, a, b);
+        CalculateSegmentGeometry(X[a], X[b], local_axes, L);
+        noalias(Xp) = X[a] + tau*(X[b] - X[a]);
 
+        noalias(F) = ZeroVector(3);
+        noalias(M) = ZeroVector(3);
+
+        // nodal forces of the nodes between node 0 and the section
         for (unsigned int i = 0; i < number_of_nodes; ++i)
         {
-            const double si = nodal_coordinates[i] * length;
-            if (si < s)
-            {
-                const double arm = si - s;
-                F[0] += P[6*i];
-                F[1] += P[6*i+1];
-                F[2] += P[6*i+2];
-                M[0] += P[6*i+3];
-                M[1] += P[6*i+4] - arm*P[6*i+2];   // (arm e1) x F = (0, -arm F_z, arm F_y)
-                M[2] += P[6*i+5] + arm*P[6*i+1];
-            }
+            const bool before = (i == 0) || (number_of_nodes == 3 && k == 1 && i == 2);
+            if (!before)
+                continue;
+            for (unsigned int j = 0; j < 3; ++j)
+                Fi[j] = P[6*i + j];
+            noalias(arm) = X[i] - Xp;
+            noalias(F) += Fi;
+            noalias(M) += cross(arm, Fi);
+            for (unsigned int j = 0; j < 3; ++j)
+                M[j] += P[6*i + 3 + j];
         }
 
-        // section resultants on the face with outward normal +x (N > 0: tension)
+        // distributed load on the path from node 0 to the section
+        for (unsigned int piece = 0; piece <= k; ++piece)
+        {
+            unsigned int pa, pb;
+            GetSegmentNodes(piece, pa, pb);
+            noalias(p0) = X[pa];
+            noalias(p1) = (piece == k) ? Xp : X[pb];
+            const double l = norm_2(p1 - p0);
+            const array_1d<double, 3> load = l*q;
+            noalias(F) += load;
+            noalias(M) += cross(0.5*(p0 + p1) - Xp, load);
+        }
+
+        // section resultants on the face with outward normal +x
         F *= -1.0;
         M *= -1.0;
 
         if (GlobalAxes)
         {
-            noalias(rForces[g])  = prod(local_axes, F);
-            noalias(rMoments[g]) = prod(local_axes, M);
+            noalias(rForces[g])  = F;
+            noalias(rMoments[g]) = M;
         }
         else
         {
-            noalias(rForces[g])  = F;
-            noalias(rMoments[g]) = M;
+            noalias(rForces[g])  = prod(trans(local_axes), F);
+            noalias(rMoments[g]) = prod(trans(local_axes), M);
         }
     }
 
@@ -1003,6 +958,11 @@ void BeamElement::CalculateOnIntegrationPoints( const Variable<double>& rVariabl
                 Output[i] = forces[i][0];   // N (tension positive); normal = axial force in a linear element
         }
     }
+    else if (rVariable == YOUNG_MODULUS)
+    {
+        for (std::size_t i = 0; i < integration_points.size(); ++i)
+            Output[i] = GetProperties()[YOUNG_MODULUS];
+    }
     else
     {
         for (std::size_t i = 0; i < integration_points.size(); ++i)
@@ -1033,6 +993,19 @@ void BeamElement::CalculateOnIntegrationPoints( const Variable<array_1d<double,3
 
         for (std::size_t i = 0; i < integration_points.size(); ++i)
             noalias(Output[i]) = (rVariable == FORCE) ? forces[i] : moments[i];
+    }
+    else if(rVariable == INTEGRATION_POINT_GLOBAL_IN_REFERENCE_CONFIGURATION)
+    {
+        Vector N( this->GetGeometry().size() );
+
+        for(std::size_t point = 0; point < integration_points.size(); ++point)
+        {
+            this->GetGeometry().ShapeFunctionsValues( N, integration_points[point] );
+
+            noalias( Output[point] ) = ZeroVector(3);
+            for(std::size_t i = 0 ; i < this->GetGeometry().size() ; ++i)
+                noalias( Output[point] ) += N[i] * this->GetGeometry()[i].GetInitialPosition();
+        }
     }
     else
     {
@@ -1071,8 +1044,8 @@ void BeamElement::CalculateOnIntegrationPoints( const Variable<Vector>& rVariabl
 
 IntegrationMethod  BeamElement::GetIntegrationMethod() const
 {
-    // exact integration of the stiffness: cubic Hermite needs 2 points, quintic Hermite 4 points.
-    // GI_GAUSS_3 is kept for the 2-node element so the output points are unchanged.
+    // output points only (the stiffness is integrated in closed form). 3 points for 2 nodes;
+    // 4 points for 3 nodes, so that no point falls on the middle node where the segments meet.
     return (GetGeometry().size() == 3) ? IntegrationMethod::GI_GAUSS_4 : IntegrationMethod::GI_GAUSS_3;
 }
 
@@ -1121,35 +1094,22 @@ int  BeamElement::Check(const ProcessInfo& rCurrentProcessInfo) const
     if (area <= 0.0)
         KRATOS_ERROR << "AREA must be positive for the beam element " << Id();
     if (inertia_x <= 0.0 || inertia_y <= 0.0 || inertia_z <= 0.0)
-    {
-        KRATOS_WATCH(inertia_x)
-        KRATOS_WATCH(inertia_y)
-        KRATOS_WATCH(inertia_z)
         KRATOS_ERROR << "INERTIA_X, INERTIA_Y, INERTIA_Z must be positive for the beam element " << Id();
-    }
 
     //Verify that the body force is defined
     if (this->GetProperties().Has(BODY_FORCE) == false)
         KRATOS_ERROR << "BODY_FORCE not provided for property " << this->GetProperties().Id();
 
-    //geometry: non-zero length, 3-node element straight with the middle node between the ends
-    const array_1d<double, 3> X0 = GetGeometry()[0].GetInitialPosition().Coordinates();
-    array_1d<double, 3> axis = GetGeometry()[1].GetInitialPosition().Coordinates() - X0;
-    const double length = norm_2(axis);
-    if (length == 0.0)
-        KRATOS_ERROR << "Zero length found in element #" << Id();
-    axis /= length;
-
-    if (number_of_nodes == 3)
+    //geometry: every segment must have non-zero length (curved 3-node elements are allowed)
+    for (unsigned int k = 0; k < NumberOfSegments(); ++k)
     {
-        const array_1d<double, 3> d = GetGeometry()[2].GetInitialPosition().Coordinates() - X0;
-        const double s = inner_prod(d, axis);
-        const array_1d<double, 3> offset = d - s*axis;
-        if (norm_2(offset) > 1.0e-6*length)
-            KRATOS_ERROR << "BeamElement #" << Id() << " must be straight: the middle node is "
-                         << norm_2(offset) << " off the element axis";
-        if (s <= 1.0e-3*length || s >= (1.0 - 1.0e-3)*length)
-            KRATOS_ERROR << "BeamElement #" << Id() << ": the middle node must lie between the end nodes";
+        unsigned int a, b;
+        GetSegmentNodes(k, a, b);
+        const array_1d<double, 3> d = GetGeometry()[b].GetInitialPosition().Coordinates()
+                                    - GetGeometry()[a].GetInitialPosition().Coordinates();
+        if (norm_2(d) == 0.0)
+            KRATOS_ERROR << "Zero length segment found in element #" << Id()
+                         << " (nodes " << GetGeometry()[a].Id() << ", " << GetGeometry()[b].Id() << ")";
     }
 
     return 0;

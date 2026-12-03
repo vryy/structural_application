@@ -6,13 +6,16 @@
 //
 //   Euler-Bernoulli beam element for 2-node (Line3D2) and 3-node (Line3D3) geometries.
 //
-//   Local axes: x along the beam (node 0 -> node 1), y and z the section axes.
+//   Local axes: x along the beam segment (pointing away from node 0), y and z the section axes.
 //   Local dofs per node: (u, v, w, theta_x, theta_y, theta_z), with
 //       theta_z =  dv/dx,   theta_y = -dw/dx   (Bernoulli kinematics)
-//   Interpolation:
-//       axial u and twist theta_x : Lagrange, degree n-1   (n = number of nodes)
-//       bending v and w           : Hermite,  degree 2n-1  (cubic for 2 nodes, quintic for 3 nodes)
-//   The 3-node element must be straight; the middle node may be anywhere between the end nodes.
+//   Formulation:
+//       2 nodes: one straight segment, exact Euler-Bernoulli stiffness (cubic Hermite bending,
+//                linear axial displacement and twist).
+//       3 nodes: two straight segments, node 0 -> node 2 (middle) -> node 1, each as above,
+//                assembled into one 18-dof element. The element may be curved; a curved member
+//                is represented by straight segments between its nodes, which converges with
+//                second order as the mesh is refined.
 //
 //   Section properties (properties), same as TimoshenkoBeamElement:
 //       AREA       cross section area
@@ -71,38 +74,40 @@ private:
     /// AREA, INERTIA_X (torsion), INERTIA_Y, INERTIA_Z, with fallback to the legacy inputs
     void ReadSectionProperties(double& rArea, double& rInertia_x, double& rInertia_y, double& rInertia_z) const;
 
-    /// Reference (stress-free) geometry, computed on the fly from X0 + mInitialDisp:
-    /// rLocalAxes 3x3 (columns = local axes e1, e2, e3), rNodalCoordinates t_i = s_i / L, rLength = L.
-    /// Throws if the element is not straight or the middle node is not between the end nodes.
-    void CalculateReferenceGeometry(Matrix& rLocalAxes, Vector& rNodalCoordinates, double& rLength) const;
+    /// Reference (stress-free) nodal positions X0 + mInitialDisp
+    void GetReferencePositions(std::vector<array_1d<double, 3> >& rX) const;
 
-    void CalculateLocalMatrix(Matrix& LocalMatrix, bool IncludeRotationalStiffness) const;
+    /// 1 segment for 2 nodes, 2 segments (0 -> 2, 2 -> 1) for 3 nodes
+    unsigned int NumberOfSegments() const { return (GetGeometry().size() == 3) ? 2 : 1; }
 
-    void CalculateTransformationMatrix(Matrix& Rotation) const;
+    void GetSegmentNodes(const unsigned int Segment, unsigned int& rNodeA, unsigned int& rNodeB) const;
 
-    void CalculateDistributedLoad(const Matrix& rLocalAxes, array_1d<double, 3>& rLocalLoad) const;
+    /// Length and local axes (3x3, columns = e1, e2, e3) of the straight segment from rXa to rXb
+    void CalculateSegmentGeometry(const array_1d<double, 3>& rXa, const array_1d<double, 3>& rXb,
+                                  Matrix& rLocalAxes, double& rLength) const;
 
-    void CalculateLocalBodyForce(Vector& rLocalBody) const;
+    /// Exact 12x12 local stiffness of a straight Euler-Bernoulli segment of length L
+    void CalculateSegmentLocalStiffness(const double L, bool IncludeRotationalStiffness, Matrix& rK) const;
+
+    /// Consistent 12-vector of local nodal loads of a uniform local load per unit length
+    void CalculateSegmentLocalLoad(const double L, const array_1d<double, 3>& rLocalLoad, Vector& rF) const;
+
+    /// Element stiffness in global axes (6n x 6n), assembled from the segments
+    void CalculateGlobalStiffness(Matrix& rK, bool IncludeRotationalStiffness) const;
+
+    /// Distributed load per unit length in global axes: A * (rho * g + b)
+    void CalculateDistributedLoad(array_1d<double, 3>& rGlobalLoad) const;
+
+    /// Consistent nodal body forces in global axes (6n)
+    void CalculateGlobalBodyForce(Vector& rGlobalBody) const;
 
     void GetCurrentDisplacementVector(Vector& rDisplacement) const;
-
-    /// Polynomial coefficients (in t = s/L) of the shape functions for the given nodal coordinates:
-    /// rHermite  2n x 2n, columns = Hermite functions for the dofs (w_i, dw/dt_i)
-    /// rLagrange n x n,   columns = Lagrange functions
-    void CalculateInterpolationCoefficients(const Vector& rNodalCoordinates, Matrix& rHermite, Matrix& rLagrange) const;
-
-    void CalculateShapeFunctions(const double t, const Matrix& rHermite, const Matrix& rLagrange,
-                                 Vector& La, Vector& dLa,
-                                 Vector& Hv, Vector& Hs, Vector& d2Hv, Vector& d2Hs) const;
 
     /// Section forces at the integration points, on the section face whose outward normal is
     /// the local +x axis: forces (N, Vy, Vz) and moments (T, My, Mz), in local or global axes
     void CalculateSectionForces(std::vector<array_1d<double, 3> >& rForces,
                                 std::vector<array_1d<double, 3> >& rMoments,
                                 bool GlobalAxes) const;
-
-    static double EvaluatePolynomial(const Matrix& rCoefficients, const unsigned int Column,
-                                     const double t, const unsigned int Derivative);
 
 public:
 
