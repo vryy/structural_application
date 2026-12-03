@@ -1,49 +1,6 @@
-/*
-==============================================================================
-KratosStructuralApplication
-A library based on:
-Kratos
-A General Purpose Software for Multi-Physics Finite Element Analysis
-Version 1.0 (Released on march 05, 2007).
-
-Copyright 2007
-Pooyan Dadvand, Riccardo Rossi, Janosch Stascheit, Felix Nagel
-pooyan@cimne.upc.edu
-rrossi@cimne.upc.edu
-janosch.stascheit@rub.de
-nagel@sd.rub.de
-- CIMNE (International Center for Numerical Methods in Engineering),
-Gran Capita' s/n, 08034 Barcelona, Spain
-- Ruhr-University Bochum, Institute for Structural Mechanics, Germany
-
-
-Permission is hereby granted, free  of charge, to any person obtaining
-a  copy  of this  software  and  associated  documentation files  (the
-"Software"), to  deal in  the Software without  restriction, including
-without limitation  the rights to  use, copy, modify,  merge, publish,
-distribute,  sublicense and/or  sell copies  of the  Software,  and to
-permit persons to whom the Software  is furnished to do so, subject to
-the following condition:
-
-Distribution of this code for  any  commercial purpose  is permissible
-ONLY BY DIRECT ARRANGEMENT WITH THE COPYRIGHT OWNERS.
-
-The  above  copyright  notice  and  this permission  notice  shall  be
-included in all copies or substantial portions of the Software.
-
-THE  SOFTWARE IS  PROVIDED  "AS  IS", WITHOUT  WARRANTY  OF ANY  KIND,
-EXPRESS OR  IMPLIED, INCLUDING  BUT NOT LIMITED  TO THE  WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT  SHALL THE AUTHORS OR COPYRIGHT HOLDERS  BE LIABLE FOR ANY
-CLAIM, DAMAGES OR  OTHER LIABILITY, WHETHER IN AN  ACTION OF CONTRACT,
-TORT  OR OTHERWISE, ARISING  FROM, OUT  OF OR  IN CONNECTION  WITH THE
-SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-==============================================================================
-*/
 //
-//   Project Name:        Kratos
-//   Last Modified by:    $Author: vladislav $
+//   Project Name:        KratosStructuralApplication
+//   Last Modified by:    $Author: vladislav, hbui $
 //   Date:                $Date: 2015-07-28 $
 //   Revision:            $Revision: 1.4 $
 //
@@ -144,6 +101,8 @@ public:
 
     void Initialize(const ProcessInfo& rCurrentProcessInfo) override;
 
+    void ResetConstitutiveLaw() override;
+
     void InitializeSolutionStep(const ProcessInfo& CurrentProcessInfo) override;
 
     void FinalizeSolutionStep(const ProcessInfo& CurrentProcessInfo) override;
@@ -152,15 +111,22 @@ public:
 
     void EquationIdVector(EquationIdVectorType& rResult, const ProcessInfo& rCurrentProcessInfo) const override;
 
-    void CalculateExternalLoadVector(Matrix& Rotation, Vector& LocalBody, Vector& GlobalBody) const;
-
     void CalculateTransformationMatrix(Matrix& Rotation, const Vector& TangentialVector) const;
 
     void CalculateLocalMatrix(Matrix& LocalMatrix) const;
 
     void CalculateLeftHandSide(MatrixType& rLeftHandSideMatrix, const ProcessInfo& rCurrentProcessInfo) override;
 
+    /// RHS = f_body - K u + f_pre, with f_body from A * (DENSITY * GRAVITY + BODY_FORCE)
     void CalculateLocalSystem(MatrixType& rLeftHandSideMatrix, VectorType& rRightHandSideVector, const ProcessInfo& rCurrentProcessInfo) override;
+
+    void CalculateRightHandSide(VectorType& rRightHandSideVector, const ProcessInfo& rCurrentProcessInfo) override;
+
+    // keep the remaining base-class overloads visible
+    using Element::SetValuesOnIntegrationPoints;
+
+    /// PRESTRESS, INSITU_STRESS: prescribed global nodal forces (size 6n), added to the RHS
+    void SetValuesOnIntegrationPoints( const Variable<Vector>& rVariable, const std::vector<Vector>& rValues, const ProcessInfo& rCurrentProcessInfo ) override;
 
     // keep the remaining base-class overloads visible (avoids -Woverloaded-virtual hiding)
     using Element::CalculateOnIntegrationPoints;
@@ -173,6 +139,9 @@ public:
     /// MOMENT: section moment vector in GLOBAL axes  (local: T, My, Mz)
     /// Both act on the section face whose outward normal is the local +x axis.
     void CalculateOnIntegrationPoints( const Variable<array_1d<double, 3> >& rVariable, std::vector<array_1d<double, 3> >& rValues, const ProcessInfo& rCurrentProcessInfo ) override;
+
+    /// STRESSES: global nodal forces K*u;  PRESTRESS, INSITU_STRESS: prescribed nodal forces
+    void CalculateOnIntegrationPoints( const Variable<Vector>& rVariable, std::vector<Vector>& rValues, const ProcessInfo& rCurrentProcessInfo ) override;
 
     int Check(const ProcessInfo& rCurrentProcessInfo) const override;
 
@@ -245,6 +214,8 @@ protected:
         rSerializer.save( "Inertia_z", mInertia_z );
         rSerializer.save( "InitialDisp", mInitialDisp );
         rSerializer.save( "InitialRot", mInitialRot );
+        rSerializer.save( "PreForces", mPreForces );
+        rSerializer.save( "CurrentForces", mCurrentForces );
     }
 
     void load( Serializer& rSerializer ) override
@@ -258,6 +229,8 @@ protected:
         rSerializer.load( "Inertia_z", mInertia_z );
         rSerializer.load( "InitialDisp", mInitialDisp );
         rSerializer.load( "InitialRot", mInitialRot );
+        rSerializer.load( "PreForces", mPreForces );
+        rSerializer.load( "CurrentForces", mCurrentForces );
     }
 
     ///@}
@@ -294,6 +267,8 @@ private:
 
     Matrix mInitialDisp;
     Matrix mInitialRot; // mInitialRot and mInitialDisp are used to account for the stress-free reactivation
+    Vector mPreForces; // prescribed global nodal forces (PRESTRESS / INSITU_STRESS), added to the RHS
+    Vector mCurrentForces; // global nodal forces K*u, updated when the RHS is computed
 
     ///@}
     ///@name Private Operators
@@ -323,8 +298,26 @@ private:
 
     void GetCurrentDisplacementVector( Vector& rDisplacement ) const;
 
+    /// Shape functions and their derivatives d/dxi at an arbitrary natural coordinate xi
+    void EvaluateShapeFunctions( const double Xi, Vector& rN, Vector& rDN_De ) const;
+
+    /// Distributed load per unit length in global axes: A * (DENSITY * GRAVITY + BODY_FORCE)
+    void CalculateDistributedLoad( array_1d<double, 3>& rGlobalLoad ) const;
+
+    /// Consistent nodal body forces in global axes (6n), translational dofs only
+    void CalculateBodyForceVector( Vector& rGlobalBody ) const;
+
+    /// Resultant force and moment about rPoint of the distributed load on [xi = -1, XiEnd]
+    void CalculateLoadResultant( const double XiEnd, const array_1d<double, 3>& rPoint,
+                                 const array_1d<double, 3>& rLoad,
+                                 array_1d<double, 3>& rForce, array_1d<double, 3>& rMoment ) const;
+
+    /// RHS = f_body - K u + f_pre; stores mCurrentForces = K u
+    void CalculateResidual( const Matrix& rStiffness, Vector& rRightHandSideVector );
+
     /// Section forces (N, Vy, Vz, T, My, Mz) in local beam axes at the points of
-    /// GetIntegrationMethod(), recovered by equilibrium from the nodal forces K*u,
+    /// GetIntegrationMethod(), recovered by equilibrium from the nodal forces K*u - f_body - f_pre
+    /// and the distributed load,
     /// plus the 3x3 local->global rotation (columns = local axes) of each point
     void CalculateSectionForces( std::vector<Vector>& rSectionForces, std::vector<Matrix>& rLocalAxes ) const;
 

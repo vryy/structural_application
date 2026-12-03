@@ -1,67 +1,62 @@
-/*
-   ==============================================================================
-   KratosStructuralApplication
-   A library based on:
-   Kratos
-   A General Purpose Software for Multi-Physics Finite Element Analysis
-   Version 1.0 (Released on march 05, 2007).
-
-   Copyright 2007
-   Pooyan Dadvand, Riccardo Rossi, Janosch Stascheit, Felix Nagel
-   pooyan@cimne.upc.edu
-   rrossi@cimne.upc.edu
-   janosch.stascheit@rub.de
-   nagel@sd.rub.de
-   - CIMNE (International Center for Numerical Methods in Engineering),
-   Gran Capita' s/n, 08034 Barcelona, Spain
-   - Ruhr-University Bochum, Institute for Structural Mechanics, Germany
-
-
-   Permission is hereby granted, free  of charge, to any person obtaining
-   a  copy  of this  software  and  associated  documentation files  (the
-   "Software"), to  deal in  the Software without  restriction, including
-   without limitation  the rights to  use, copy, modify,  merge, publish,
-   distribute,  sublicense and/or  sell copies  of the  Software,  and to
-   permit persons to whom the Software  is furnished to do so, subject to
-   the following condition:
-
-   Distribution of this code for  any  commercial purpose  is permissible
-   ONLY BY DIRECT ARRANGEMENT WITH THE COPYRIGHT OWNERS.
-
-   The  above  copyright  notice  and  this permission  notice  shall  be
-   included in all copies or substantial portions of the Software.
-
-   THE  SOFTWARE IS  PROVIDED  "AS  IS", WITHOUT  WARRANTY  OF ANY  KIND,
-   EXPRESS OR  IMPLIED, INCLUDING  BUT NOT LIMITED  TO THE  WARRANTIES OF
-   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-   IN NO EVENT  SHALL THE AUTHORS OR COPYRIGHT HOLDERS  BE LIABLE FOR ANY
-   CLAIM, DAMAGES OR  OTHER LIABILITY, WHETHER IN AN  ACTION OF CONTRACT,
-   TORT  OR OTHERWISE, ARISING  FROM, OUT  OF OR  IN CONNECTION  WITH THE
-   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-   ==============================================================================
- */
 /* *********************************************************
  *
- *   Last Modified by:    $Author: vladislav $
+ *   Project Name:        KratosStructuralApplication
+ *   Last Modified by:    $Author: vladislav, hbui $
  *   Date:                $Date: 2015-07-28 $
  *   Revision:            $Revision: 1.0 $
  *
  * ***********************************************************/
 
 // System includes
+#include <cmath>
+#include <vector>
 
 // External includes
-#include "boost/math/constants/constants.hpp"
 
 // Project includes
 #include "timoshenko_beam_element.h"
 #include "structural_application_variables.h"
 
-#define PI boost::math::constants::pi<double>()
-
 namespace Kratos
 {
+
+namespace
+{
+    // Gauss-Legendre points and weights on [-1, 1] (Newton iteration on the Legendre polynomial).
+    // Used for the body load, which on a curved element involves the non-polynomial |dX/dxi|.
+    void GaussLegendreRule(const unsigned int n, std::vector<double>& rPoints, std::vector<double>& rWeights)
+    {
+        rPoints.resize(n);
+        rWeights.resize(n);
+        const double pi = std::acos(-1.0);
+        for (unsigned int i = 0; i < n; ++i)
+        {
+            double x = std::cos(pi * (i + 0.75) / (n + 0.5));
+            double dp = 0.0;
+            for (unsigned int it = 0; it < 100; ++it)
+            {
+                double p0 = 1.0, p1 = x;
+                for (unsigned int k = 2; k <= n; ++k)
+                {
+                    const double p2 = ((2.0*k - 1.0)*x*p1 - (k - 1.0)*p0) / k;
+                    p0 = p1;
+                    p1 = p2;
+                }
+                dp = n * (x*p1 - p0) / (x*x - 1.0);
+                const double dx = p1 / dp;
+                x -= dx;
+                if (std::abs(dx) < 1.0e-15)
+                    break;
+            }
+            rPoints[i]  = x;
+            rWeights[i] = 2.0 / ((1.0 - x*x) * dp * dp);
+        }
+    }
+
+    // number of points of the body-load rule: exact for straight elements, accurate to
+    // round-off for curved 3-node elements
+    const unsigned int BODY_LOAD_INTEGRATION_POINTS = 10;
+}
 
     //*****************************************************************************
     //*****************************************************************************
@@ -126,6 +121,12 @@ namespace Kratos
             noalias(mInitialDisp) = ZeroMatrix(number_of_nodes, 3);
             mInitialRot.resize(number_of_nodes, 3, false);
             noalias(mInitialRot) = ZeroMatrix(number_of_nodes, 3);
+
+            mPreForces.resize(6*number_of_nodes, false);
+            noalias(mPreForces) = ZeroVector(6*number_of_nodes);
+
+            mCurrentForces.resize(6*number_of_nodes, false);
+            noalias(mCurrentForces) = ZeroVector(6*number_of_nodes);
         }
         else if (rCurrentProcessInfo[RESET_CONFIGURATION] == 1) // stress-free reactivation in the current configuration
         {
@@ -143,9 +144,23 @@ namespace Kratos
                     mInitialRot( node, i ) = GetGeometry()[node].GetSolutionStepValue( ROTATION )[i];
                 }
             }
+
+            noalias(mPreForces) = mCurrentForces;
         }
 
         KRATOS_CATCH("")
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::ResetConstitutiveLaw()
+    {
+        KRATOS_TRY
+
+        noalias(mCurrentForces) = mPreForces;
+
+        KRATOS_CATCH( "" )
     }
 
     //************************************************************************************
@@ -324,9 +339,9 @@ namespace Kratos
             KRATOS_ERROR << "AREA_Z not provided for this element " << this->Id();
         }
 
-        if (this->GetProperties().Has(YOUNG_MODULUS) == false || this->GetProperties()[YOUNG_MODULUS] <= 0.0)
+        if (this->GetProperties().Has(YOUNG_MODULUS) == false)
         {
-            KRATOS_ERROR << "YOUNG_MODULUS not provided or not positive for this element " << this->Id();
+            KRATOS_ERROR << "YOUNG_MODULUS not provided for this element " << this->Id();
         }
 
         if (this->GetProperties().Has(POISSON_RATIO) == false)
@@ -370,6 +385,13 @@ namespace Kratos
             KRATOS_ERROR << "INERTIA_Z not provided for this element " << this->Id();
         }
 
+        // body load: A * (DENSITY * GRAVITY + BODY_FORCE), both parts optional
+        if (this->GetProperties().Has(GRAVITY) && norm_2(this->GetProperties()[GRAVITY]) > 0.0
+            && this->GetProperties().Has(DENSITY) == false)
+        {
+            KRATOS_ERROR << "GRAVITY is given but DENSITY is not provided for this element " << this->Id();
+        }
+
         return 0;
 
         KRATOS_CATCH("");
@@ -378,204 +400,143 @@ namespace Kratos
     //************************************************************************************
     //************************************************************************************
 
-    void TimoshenkoBeamElement::CalculateExternalLoadVector(Matrix& Rotation, Vector& LocalBody, Vector& GlobalBody) const
+    void TimoshenkoBeamElement::EvaluateShapeFunctions(const double Xi, Vector& rN, Vector& rDN_De) const
+    {
+        // Line3D2: nodes 0, 1 at xi = -1, 1;  Line3D3: nodes 0, 1 at xi = -1, 1, node 2 (middle) at xi = 0
+        const unsigned int number_of_nodes = GetGeometry().size();
+
+        if (rN.size() != number_of_nodes)
+            rN.resize(number_of_nodes, false);
+        if (rDN_De.size() != number_of_nodes)
+            rDN_De.resize(number_of_nodes, false);
+
+        if (number_of_nodes == 2)
+        {
+            rN[0] = 0.5*(1.0 - Xi);       rN[1] = 0.5*(1.0 + Xi);
+            rDN_De[0] = -0.5;             rDN_De[1] = 0.5;
+        }
+        else
+        {
+            rN[0] = 0.5*Xi*(Xi - 1.0);    rN[1] = 0.5*Xi*(Xi + 1.0);    rN[2] = 1.0 - Xi*Xi;
+            rDN_De[0] = Xi - 0.5;         rDN_De[1] = Xi + 0.5;         rDN_De[2] = -2.0*Xi;
+        }
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateDistributedLoad(array_1d<double, 3>& rGlobalLoad) const
+    {
+        // load per unit length in global axes: A * (DENSITY * GRAVITY + BODY_FORCE)
+        noalias(rGlobalLoad) = ZeroVector(3);
+
+        if (GetProperties().Has(GRAVITY) && GetProperties().Has(DENSITY))
+            noalias(rGlobalLoad) += GetProperties()[DENSITY] * GetProperties()[GRAVITY];
+        if (GetProperties().Has(BODY_FORCE))
+            noalias(rGlobalLoad) += GetProperties()[BODY_FORCE];
+
+        rGlobalLoad *= mArea;
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateBodyForceVector(Vector& rGlobalBody) const
     {
         KRATOS_TRY
 
         //************************************************************************************
-        //Calculates external load vector
-        //
-        //Works only for constant distributed load - should be extended for arbitrary distibution
-        // Also extend for integration over Gauss points
+        // Consistent nodal loads of the distributed body load q (per unit length, global axes):
+        //   f_i = int N_i q ds = int_{-1}^{1} N_i(xi) q |dX0/dxi| dxi
+        // Only the translational dofs are loaded: in the Timoshenko element the rotations are
+        // interpolated independently, so a distributed force produces no nodal moments.
         //************************************************************************************
 
-        double alpha =  0.00;
-        double sign  =  1.00;
-        const double Length = GetGeometry().Length();
-        double  sine;
-        double  cosine;
+        const unsigned int number_of_nodes = GetGeometry().size();
+        const unsigned int mat_size = 6*number_of_nodes;
 
-        array_1d<double, 3> Weight;
-        const Vector& Gravity = GetProperties()[GRAVITY];
-        const double density = GetProperties()[DENSITY];
-        // Vector Gravity(3);
-        // double density = 0.0;
-        noalias(Weight) = density * Gravity;
+        if (rGlobalBody.size() != mat_size)
+            rGlobalBody.resize(mat_size, false);
+        noalias(rGlobalBody) = ZeroVector(mat_size);
 
-        array_1d<double, 3> Distr_load;
-        noalias(Distr_load) = mArea * Weight;
+        array_1d<double, 3> q;
+        CalculateDistributedLoad(q);
 
-        //KRATOS_WATCH(Distr_load)
+        if (norm_2(q) == 0.0)
+            return;
 
-        array_1d<double, 12> Load_X = ZeroVector(12);
-        array_1d<double, 12> Load_Y = ZeroVector(12);
-        array_1d<double, 12> Load_Z = ZeroVector(12);
+        std::vector<double> points, weights;
+        GaussLegendreRule(BODY_LOAD_INTEGRATION_POINTS, points, weights);
 
-        array_1d<double, 2> Load;
-        array_1d<double, 6> x_zero;
+        Vector N, DN_De;
+        array_1d<double, 3> tangent;
 
-        Vector Normal_Loads;
-        Vector Vector_zero;
-
-        Normal_Loads.resize(3, false);
-        Vector_zero.resize(3, false);
-
-        x_zero(0)= GetGeometry()[0].X0();
-        x_zero(1)= GetGeometry()[0].Y0();
-        x_zero(2)= GetGeometry()[0].Z0();
-        x_zero(3)= GetGeometry()[1].X0();
-        x_zero(4)= GetGeometry()[1].Y0();
-        x_zero(5)= GetGeometry()[1].Z0();
-
-        for (unsigned int i=0; i<3; i++)
+        for (unsigned int g = 0; g < points.size(); ++g)
         {
-            Vector_zero[i] = x_zero[i+3] - x_zero[i];
+            EvaluateShapeFunctions(points[g], N, DN_De);
+
+            noalias(tangent) = ZeroVector(3);
+            for (unsigned int i = 0; i < number_of_nodes; ++i)
+                noalias(tangent) += DN_De[i] * GetGeometry()[i].GetInitialPosition().Coordinates();
+            const double ds = norm_2(tangent) * weights[g];
+
+            for (unsigned int i = 0; i < number_of_nodes; ++i)
+                for (unsigned int j = 0; j < 3; ++j)
+                    rGlobalBody[6*i + j] += N[i] * q[j] * ds;
         }
 
-        //Load in X direction
-        //***********************************
-        if(Distr_load[0]!=0.00)
+        KRATOS_CATCH("")
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateLoadResultant(const double XiEnd, const array_1d<double, 3>& rPoint,
+            const array_1d<double, 3>& rLoad, array_1d<double, 3>& rForce, array_1d<double, 3>& rMoment) const
+    {
+        KRATOS_TRY
+
+        // resultant force and moment about rPoint of the distributed load rLoad (per unit length)
+        // acting on the part of the element between xi = -1 and xi = XiEnd
+        noalias(rForce)  = ZeroVector(3);
+        noalias(rMoment) = ZeroVector(3);
+
+        if (norm_2(rLoad) == 0.0 || XiEnd <= -1.0)
+            return;
+
+        const unsigned int number_of_nodes = GetGeometry().size();
+
+        std::vector<double> points, weights;
+        GaussLegendreRule(BODY_LOAD_INTEGRATION_POINTS, points, weights);
+
+        const double scale = 0.5*(XiEnd + 1.0);   // map [-1, 1] -> [-1, XiEnd]
+
+        Vector N, DN_De;
+        array_1d<double, 3> tangent, X, arm, load;
+
+        for (unsigned int g = 0; g < points.size(); ++g)
         {
-            Normal_Loads[0]   = 0.00;
-            Normal_Loads[1]   = Vector_zero[1] ;
-            Normal_Loads[2]   = Vector_zero[2] ;
+            const double xi = -1.0 + scale*(points[g] + 1.0);
+            EvaluateShapeFunctions(xi, N, DN_De);
 
-            sign = (Vector_zero[0] < 0.0) ? -1.00 : 1.00; // reset for every load direction
-            if( norm_2(Normal_Loads)==0 || norm_2(Vector_zero)==0  )
+            noalias(tangent) = ZeroVector(3);
+            noalias(X) = ZeroVector(3);
+            for (unsigned int i = 0; i < number_of_nodes; ++i)
             {
-                alpha = sign*PI/2;
+                const array_1d<double, 3>& X0 = GetGeometry()[i].GetInitialPosition().Coordinates();
+                noalias(tangent) += DN_De[i] * X0;
+                noalias(X)       += N[i] * X0;
             }
-            else
-            {
-                alpha = inner_prod(Normal_Loads, Vector_zero)/(norm_2(Vector_zero)*norm_2(Normal_Loads));
-                alpha = sign*acos(alpha);
-            }
+            const double ds = norm_2(tangent) * weights[g] * scale;
 
-            sine = sin(alpha);
-            cosine = cos(alpha);
-            if(fabs(sine) < 1E-7) sine = 0.00;
-            if(fabs(cosine) < 1E-7) cosine = 0.00;
-
-            Load[0]= Distr_load[0]*sine;
-            Load[1]= Distr_load[0]*cosine;
-
-            Load_X[0]= Load[0]*Length/2.00;
-            Load_X[1]= -(Load[1]*Length)/2.00;
-            Load_X[2]= 0.00;
-
-            Load_X[3]= 0.00;
-            Load_X[4]= 0.00;
-            Load_X[5]= -(Load[1])*Length*Length/12.00;;
-            Load_X[6]= Load[0]*Length/2.00;
-            Load_X[7]= -(Load[1])*Length/2.00;
-            Load_X[8]= 0.00;
-            Load_X[9]= 0.00;
-            Load_X[10]= 0.00;
-            Load_X[11]= (Load[1])*Length*Length/12.00;
-
-            noalias(GlobalBody) -= prod(Rotation,Load_X);
-            noalias(LocalBody)  -= Load_X;
+            noalias(load) = ds * rLoad;
+            noalias(arm) = X - rPoint;
+            noalias(rForce) += load;
+            rMoment[0] += arm[1]*load[2] - arm[2]*load[1];
+            rMoment[1] += arm[2]*load[0] - arm[0]*load[2];
+            rMoment[2] += arm[0]*load[1] - arm[1]*load[0];
         }
 
-        //Load in Y direction
-        //***********************************
-        if(Distr_load[1]!=0.00)
-        {
-            Normal_Loads[0]    = Vector_zero[0] ;
-            Normal_Loads[1]    = 0.00 ;
-            Normal_Loads[2]    = Vector_zero[2];
-
-            sign = (Vector_zero[1] < 0.0) ? -1.00 : 1.00; // reset for every load direction
-            if( norm_2(Normal_Loads)==0 || norm_2( Vector_zero)==0  )
-            {
-                alpha = sign*PI/2;
-            }
-            else
-            {
-                alpha = inner_prod(Normal_Loads,Vector_zero)/(norm_2(Vector_zero)*norm_2( Normal_Loads));
-                alpha = sign*acos(alpha);
-            }
-
-            sine = sin(alpha);
-            cosine = cos(alpha);
-
-            if(fabs(sine) < 1E-7) sine = 0.00;
-            if(fabs(cosine) < 1E-7) cosine = 0.00;
-
-            Load[0] = Distr_load[1]*sine;
-            Load[1] = Distr_load[1]*cosine;
-
-            Load_Y[0] = -Load[0]*Length/2.00;
-            Load_Y[1] = -(Load[1]*Length)/2.00;
-            Load_Y[2] = 0.00;
-
-            Load_Y[3] = 0.00;
-
-            Load_Y[4] = 0.00;
-
-            Load_Y[5] = -(Load[1])*Length*Length/12.00;
-            Load_Y[6] = -(Load[0])*Length/2.00;
-            Load_Y[7] = -(Load[1])*Length/2.00;
-            Load_Y[8] = 0.00;
-            Load_Y[9] = 0.00;
-            Load_Y[10] = 0.00;
-            Load_Y[11] = (Load[1])*Length*Length/12.00;
-
-            noalias(GlobalBody) -= prod(Rotation, Load_Y);
-            noalias(LocalBody)  -= Load_Y;
-
-            //std::cout << "load[0] " << sine << " load[1] " << cosine << std::endl;
-        }
-
-        //Load in Z direction
-        //***********************************
-        if(Distr_load[2]!=0.00)
-        {
-
-            Normal_Loads[0]    = Vector_zero[0] ;
-            Normal_Loads[1]    = Vector_zero[1] ;
-            Normal_Loads[2]    = 0.00;
-
-            sign = (Vector_zero[2] < 0.0) ? -1.00 : 1.00; // reset for every load direction
-            if( norm_2(Normal_Loads)==0 || norm_2( Vector_zero)==0  )
-            {
-                alpha = sign*PI/2;
-            }
-            else
-            {
-                alpha = inner_prod(Normal_Loads,Vector_zero)/(norm_2(Vector_zero)*norm_2( Normal_Loads));
-                alpha    = sign*acos(alpha);
-            }
-
-            sine = sin(alpha);
-            cosine = cos(alpha);
-
-            if(fabs(sine) < 1E-7) sine = 0.00;
-            if(fabs(cosine) < 1E-7) cosine = 0.00;
-
-
-            Load[0]= Distr_load[2]*sine;  // load in axial direction
-            Load[1]= Distr_load[2]*cosine; //
-
-            Load_Z[0]= -Load[0]*Length/2.00;
-            Load_Z[1]= 0.00;
-            Load_Z[2]= -(Load[1]*Length)/2.00;
-            Load_Z[3]= 0.00;
-            Load_Z[4]= -Load[1]*Length*Length/12.00;
-
-            Load_Z[5]= 0.00;
-            Load_Z[6]= -Load[0]*Length/2.00;
-            Load_Z[7]= 0.00;
-            Load_Z[8]= -(Load[1])*Length/2.00;
-            Load_Z[9]=  0.00;
-            Load_Z[10]= (Load[1])*Length*Length/12.00;
-            Load_Z[11]=  0.00;
-
-            noalias(GlobalBody) -= prod(Rotation, Load_Z); //External load vector in global coordinates
-            noalias(LocalBody)  -= Load_Z;
-        }
-
-        //KRATOS_WATCH(GlobalBody)
         KRATOS_CATCH("")
     }
 
@@ -856,22 +817,55 @@ namespace Kratos
     {
         KRATOS_TRY
 
-        unsigned int number_of_nodes = GetGeometry().size();
+        CalculateGlobalStiffnessMatrix(rLeftHandSideMatrix);
+        CalculateResidual(rLeftHandSideMatrix, rRightHandSideVector);
 
-        if (rRightHandSideVector.size() != 6*number_of_nodes)
-            rRightHandSideVector.resize(6*number_of_nodes, false);
-        noalias(rRightHandSideVector) = ZeroVector(6*number_of_nodes);
+        KRATOS_CATCH("")
+    }
 
-        CalculateLeftHandSide(rLeftHandSideMatrix, rCurrentProcessInfo);
+    //************************************************************************************
+    //************************************************************************************
 
-        // NOTE: body loads are not assembled (CalculateExternalLoadVector is disabled,
-        // and it only supports 2-node elements).
+    void TimoshenkoBeamElement::CalculateRightHandSide(VectorType& rRightHandSideVector,
+            const ProcessInfo& rCurrentProcessInfo)
+    {
+        KRATOS_TRY
 
+        Matrix K;
+        CalculateGlobalStiffnessMatrix(K);
+        CalculateResidual(K, rRightHandSideVector);
+
+        KRATOS_CATCH("")
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateResidual(const Matrix& rStiffness, Vector& rRightHandSideVector)
+    {
+        KRATOS_TRY
+
+        // residual = f_body - K u + f_pre  (linear elastic), same as the Bernoulli BeamElement
+        const unsigned int mat_size = 6*GetGeometry().size();
+
+        if (rRightHandSideVector.size() != mat_size)
+            rRightHandSideVector.resize(mat_size, false);
+
+        // external (body) forces
+        CalculateBodyForceVector(rRightHandSideVector);
+
+        // internal forces
         Vector CurrentDisplacement;
         GetCurrentDisplacementVector(CurrentDisplacement);
 
-        // residual = - K * u  (linear elastic, internal forces)
-        noalias(rRightHandSideVector) -= prod(rLeftHandSideMatrix, CurrentDisplacement);
+        if (mCurrentForces.size() != mat_size)
+            mCurrentForces.resize(mat_size, false);
+        noalias(mCurrentForces) = prod(rStiffness, CurrentDisplacement);
+
+        noalias(rRightHandSideVector) -= mCurrentForces;
+
+        if (mPreForces.size() == mat_size)
+            noalias(rRightHandSideVector) += mPreForces;
 
         KRATOS_CATCH("")
     }
@@ -921,14 +915,14 @@ namespace Kratos
 
         //************************************************************************************
         // Section forces by equilibrium, at the points of GetIntegrationMethod() (full rule):
-        //   P = K u     global forces exerted by the nodes on the element
-        //   F(X) = -sum_{xi_i < xi} P_i^F
-        //   M(X) = -sum_{xi_i < xi} [ P_i^M + (X_i - X) x P_i^F ]
+        //   P = K u - f_body - f_pre     global forces exerted by the nodes on the element
+        //   F(X) = -( sum_{xi_i < xi} P_i^F + int_{-1}^{xi} q ds )
+        //   M(X) = -( sum_{xi_i < xi} [ P_i^M + (X_i - X) x P_i^F ] + int_{-1}^{xi} (x - X) x q ds )
         // i.e. the resultants on the section face whose outward normal is the local +x axis
         // (pointing from node 0 towards node 1); N > 0 means tension. This is exact for
-        // statics (no distributed loads on this element), also for a curved 3-node element,
-        // and independent of the shear strain field, which in the reduced-integration element
-        // is only meaningful at the reduced points. Output in local axes [N, Vy, Vz, T, My, Mz].
+        // statics, also for a curved 3-node element, and independent of the shear strain field,
+        // which in the reduced-integration element is only meaningful at the reduced points.
+        // Output in local axes [N, Vy, Vz, T, My, Mz].
         //************************************************************************************
 
         const unsigned int number_of_nodes = GetGeometry().size();
@@ -941,10 +935,20 @@ namespace Kratos
 
         // nodal forces on the element
         Matrix K;
-        Vector GlobalDisplacement;
+        Vector GlobalDisplacement, BodyForces;
         CalculateGlobalStiffnessMatrix(K);
         GetCurrentDisplacementVector(GlobalDisplacement);
-        const Vector P = prod(K, GlobalDisplacement);
+        CalculateBodyForceVector(BodyForces);
+
+        Vector P = prod(K, GlobalDisplacement);
+        noalias(P) -= BodyForces;
+        if (mPreForces.size() == mat_size)
+            noalias(P) -= mPreForces;
+
+        // distributed load per unit length
+        array_1d<double, 3> q;
+        CalculateDistributedLoad(q);
+        array_1d<double, 3> F_load, M_load;
 
         // natural coordinates of the nodes (Line3D2: -1, 1;  Line3D3: -1, 1, 0)
         const double node_xi[3] = { -1.0, 1.0, 0.0 };
@@ -983,6 +987,11 @@ namespace Kratos
                     M[2] += P[6*i + 5] + arm[0]*Fi[1] - arm[1]*Fi[0];
                 }
             }
+
+            // distributed load on the part [node 0, section]
+            CalculateLoadResultant(xi, X, q, F_load, M_load);
+            noalias(F) += F_load;
+            noalias(M) += M_load;
 
             // local axes at the section (same construction as for the stiffness)
             CalculateTangentialVector(TangentialVector, DN_De[PointNumber]);
@@ -1042,6 +1051,13 @@ namespace Kratos
                 }
             }
         }
+        else if (rVariable == YOUNG_MODULUS)
+        {
+            for (unsigned int i = 0; i < integration_points.size(); ++i)
+            {
+                rValues[i] = GetProperties()[YOUNG_MODULUS];
+            }
+        }
         else
         {
             for (unsigned int i = 0; i < integration_points.size(); ++i)
@@ -1080,6 +1096,19 @@ namespace Kratos
                 noalias(rValues[i]) = prod(local_axes[i], local_value);
             }
         }
+        else if(rVariable == INTEGRATION_POINT_GLOBAL_IN_REFERENCE_CONFIGURATION)
+        {
+            Vector N( this->GetGeometry().size() );
+
+            for(std::size_t point = 0; point < integration_points.size(); ++point)
+            {
+                this->GetGeometry().ShapeFunctionsValues( N, integration_points[point] );
+
+                noalias( rValues[point] ) = ZeroVector(3);
+                for(std::size_t i = 0 ; i < this->GetGeometry().size() ; ++i)
+                    noalias( rValues[point] ) += N[i] * this->GetGeometry()[i].GetInitialPosition();
+            }
+        }
         else
         {
             for (unsigned int i = 0; i < integration_points.size(); ++i)
@@ -1087,6 +1116,57 @@ namespace Kratos
         }
 
         KRATOS_CATCH( "" )
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::SetValuesOnIntegrationPoints( const Variable<Vector>& rVariable,
+            const std::vector<Vector>& rValues, const ProcessInfo& rCurrentProcessInfo )
+    {
+        if (rVariable == PRESTRESS || rVariable == INSITU_STRESS)
+        {
+            const unsigned int mat_size = 6*GetGeometry().size();
+
+            if (rValues.size() == 0 || rValues[0].size() != mat_size)
+                KRATOS_ERROR << "TimoshenkoBeamElement #" << Id() << ": " << rVariable.Name()
+                             << " must be a vector of size " << mat_size << " (global nodal forces)";
+
+            if (mPreForces.size() != mat_size)
+                mPreForces.resize(mat_size, false);
+            noalias(mPreForces) = rValues[0];
+        }
+    }
+
+    //************************************************************************************
+    //************************************************************************************
+
+    void TimoshenkoBeamElement::CalculateOnIntegrationPoints( const Variable<Vector>& rVariable,
+            std::vector<Vector>& rValues, const ProcessInfo& rCurrentProcessInfo )
+    {
+        const unsigned int mat_size = 6*GetGeometry().size();
+
+        if (rVariable == STRESSES)
+        {
+            // global nodal forces K*u of the last residual evaluation
+            if (rValues.size() != 1)
+                rValues.resize(1);
+            rValues[0].resize(mat_size, false);
+            if (mCurrentForces.size() == mat_size)
+                noalias(rValues[0]) = mCurrentForces;
+            else
+                noalias(rValues[0]) = ZeroVector(mat_size);
+        }
+        else if (rVariable == INSITU_STRESS || rVariable == PRESTRESS)
+        {
+            if (rValues.size() != 1)
+                rValues.resize(1);
+            rValues[0].resize(mat_size, false);
+            if (mPreForces.size() == mat_size)
+                noalias(rValues[0]) = mPreForces;
+            else
+                noalias(rValues[0]) = ZeroVector(mat_size);
+        }
     }
 
 } // Namespace Kratos
