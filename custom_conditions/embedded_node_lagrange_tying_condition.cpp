@@ -1,15 +1,11 @@
-/*
-see license.txt
-*/
 //
-//   Project Name:        Kratos
+//   Project Name:        KratosStructuralApplication
 //   Last Modified by:    $Author: hbui $
 //   Date:                $Date: 6 Jul 2016 $
 //   Last Modified by:    $Author: Marwan $
 //   Date:                $Date: 23-11-2015 $
 //   Last Modified by:    $Author: Gall $
 //   Date:                $Date: 00-00-2015 $
-//   Revision:            $Revision: 0.0 $
 //
 //
 // System includes

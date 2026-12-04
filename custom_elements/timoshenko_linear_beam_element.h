@@ -2,7 +2,6 @@
 //   Project Name:        KratosStructuralApplication
 //   Last Modified by:    $Author: hbui $
 //   Date:                $Date: 22 Jun 20 $
-//   Revision:            $Revision: 1.0 $
 //
 //
 #if !defined(KRATOS_TIMOSHENKO_LINEAR_BEAM_ELEMENT_H_INCLUDED )

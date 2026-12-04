@@ -1,18 +1,14 @@
-/*
-*/
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: hbui $
 *   Date:                $Date: 6 Feb 2023 $
-*   Revision:            $Revision: 1.0 $
 *
 * ***********************************************************/
 
 // System includes
 
-
 // External includes
-
 
 // Project includes
 #include "includes/process_info_with_dofs.h"

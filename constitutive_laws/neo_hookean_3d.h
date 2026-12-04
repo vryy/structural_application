@@ -1,11 +1,8 @@
-/*
-LICENSE: see soil_mechanics_application/LICENSE.txt
-*/
 /* *********************************************************
  *
+ *   Project Name:        KratosStructuralApplication
  *   Last Modified by:    $Author: hbui $
  *   Date:                $Date: 4 Mar 2016 $
- *   Revision:            $Revision: 1.0 $
  *
  * ***********************************************************/
 
@@ -17,8 +14,6 @@ LICENSE: see soil_mechanics_application/LICENSE.txt
 // External includes
 
 // Project includes
-#include "includes/serializer.h"
-#include "includes/variables.h"
 #include "includes/constitutive_law.h"
 
 

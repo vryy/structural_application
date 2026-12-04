@@ -1,29 +1,20 @@
-/*
-*/
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: hbui$
 *   Date:                $Date: 6 Feb 2024 $
-*   Revision:            $Revision: 1.0 $
 *
 * ***********************************************************/
 
 #if !defined(MEAN_DISPLACEMENT_CONSTRAINT )
 #define  MEAN_DISPLACEMENT_CONSTRAINT
 
-
-
 // System includes
-
 
 // External includes
 
-
 // Project includes
 #include "includes/condition.h"
-#include "includes/serializer.h"
-#include "includes/ublas_interface.h"
-#include "includes/variables.h"
 
 namespace Kratos
 {

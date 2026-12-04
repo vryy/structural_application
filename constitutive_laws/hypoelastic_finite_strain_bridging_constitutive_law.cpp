@@ -1,8 +1,8 @@
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: hbui $
 *   Date:                $Date: 30 Nov 2023 $
-*   Revision:            $Revision: 1.0 $
 *
 * ***********************************************************/
 
@@ -11,7 +11,6 @@
 // External includes
 
 // Project includes
-#include "includes/variables.h"
 #include "utilities/math_utils.h"
 #include "custom_utilities/sd_math_utils.h"
 #include "custom_utilities/eigen_utility.h"

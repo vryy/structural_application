@@ -1,9 +1,9 @@
 
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: nelson, hbui $
 *   Date:                $Date: 14/3/2021 $
-*   Revision:            $Revision: 1.4 $
 *
 *   Euler-Bernoulli beam element, 2-node and 3-node (two straight segments, may be curved).
 *   See beam_element.h for the conventions.

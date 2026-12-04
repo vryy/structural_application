@@ -5,24 +5,15 @@
 //
 //
 
-
 #if !defined(KRATOS_ROTATIONAL_SPRINGS_CONDITION_H_INCLUDED )
 #define  KRATOS_ROTATIONAL_SPRINGS_CONDITION_H_INCLUDED
 
-
-
 // System includes
-
 
 // External includes
 
-
 // Project includes
-#include "includes/serializer.h"
 #include "includes/condition.h"
-#include "includes/node.h"
-#include "includes/ublas_interface.h"
-#include "includes/variables.h"
 
 
 namespace Kratos

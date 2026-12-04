@@ -1,28 +1,18 @@
 //
-//   Project Name:        Kratos
 //   Last Modified by:    $Author: anonymous $
 //   Date:                $Date: 2007-12-12 14:51:07 $
-//   Revision:            $Revision: 1.2 $
 //
 //
-
 
 #if !defined(KRATOS_ELASTIC_CONSTRAINT_CONDITION_H_INCLUDED )
 #define  KRATOS_ELASTIC_CONSTRAINT_CONDITION_H_INCLUDED
 
-
-
 // System includes
-
 
 // External includes
 
-
 // Project includes
-#include "includes/serializer.h"
 #include "includes/condition.h"
-#include "includes/ublas_interface.h"
-#include "includes/variables.h"
 
 
 namespace Kratos

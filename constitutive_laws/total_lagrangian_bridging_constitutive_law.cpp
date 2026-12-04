@@ -1,8 +1,8 @@
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: hbui $
 *   Date:                $Date: 5 Oct 2021 $
-*   Revision:            $Revision: 1.0 $
 *
 * ***********************************************************/
 

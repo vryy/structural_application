@@ -1,11 +1,8 @@
-/*
-LICENSE: see soil_mechanics_application/LICENSE.txt
-*/
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: hbui $
 *   Date:                $Date: 4 Mar 2016 $
-*   Revision:            $Revision: 1.0 $
 *
 * ***********************************************************/
 
@@ -24,8 +21,7 @@ namespace Kratos
 {
 
 //**********************************************************************
-NeoHookean3D::NeoHookean3D()
-    : ConstitutiveLaw()
+NeoHookean3D::NeoHookean3D() : ConstitutiveLaw()
 {
 }
 
@@ -43,7 +39,9 @@ bool NeoHookean3D::Has( const Variable<int>& rThisVariable ) const
 //**********************************************************************
 bool NeoHookean3D::Has( const Variable<double>& rThisVariable ) const
 {
-    if ( rThisVariable == PRESTRESS_FACTOR || rThisVariable == YOUNG_MODULUS || rThisVariable == POISSON_RATIO )
+    if ( rThisVariable == PRESTRESS_FACTOR
+      || rThisVariable == YOUNG_MODULUS
+      || rThisVariable == POISSON_RATIO )
         return true;
 
     return false;
@@ -82,30 +80,31 @@ int& NeoHookean3D::GetValue( const Variable<int>& rThisVariable, int& rValue )
 //**********************************************************************
 double& NeoHookean3D::GetValue( const Variable<double>& rThisVariable, double& rValue )
 {
-    if ( rThisVariable == PRESTRESS_FACTOR ){
+    if ( rThisVariable == PRESTRESS_FACTOR )
+    {
         rValue = mPrestressFactor;
-    return rValue;
+        return rValue;
     }
-    if(rThisVariable == YOUNG_MODULUS ){
+
+    if ( rThisVariable == YOUNG_MODULUS )
+    {
        rValue = mE;
        return rValue;
-     }
+    }
 
-
-    if ( rThisVariable == POISSON_RATIO ){
+    if ( rThisVariable == POISSON_RATIO )
+    {
         rValue = mNU;
         return rValue;
     }
 
-    if(rThisVariable==DAMAGE){
-        rValue = 0.00;
-        return rValue;
-    }
-
-    if (rThisVariable==DELTA_TIME){
+    if ( rThisVariable == DELTA_TIME )
+    {
         rValue = sqrt(mE/mDE);
         return rValue;
     }
+
+    KRATOS_ERROR << "Scalar Variable " << rThisVariable << " not considered";
 
     rValue = 0.00;
     return rValue;
@@ -157,13 +156,13 @@ Vector& NeoHookean3D::GetValue( const Variable<Vector>& rThisVariable, Vector& r
         return( rValue );
     }
 
-    KRATOS_THROW_ERROR( std::logic_error, "Vector Variable case not considered", "" );
+    KRATOS_ERROR << "Vector Variable " << rThisVariable << " not considered";
 }
 
 //**********************************************************************
 Matrix& NeoHookean3D::GetValue( const Variable<Matrix>& rThisVariable, Matrix& rValue )
 {
-        KRATOS_THROW_ERROR( std::logic_error, "Matrix Variable case not considered", "" );
+    KRATOS_ERROR << "Matrix Variable " << rThisVariable << " not considered";
 }
 
 //**********************************************************************
@@ -445,14 +444,15 @@ int NeoHookean3D::Check( const Properties& props, const GeometryType& geom, cons
 
     if ( !props.Has( YOUNG_MODULUS ) || !props.Has(POISSON_RATIO) )
     {
-        KRATOS_THROW_ERROR( std::logic_error, "this constitutive law requires YOUNG_MODULUS and POISSON_RATIO given as KRATOS variables", "" );
+        KRATOS_ERROR << "this constitutive law requires YOUNG_MODULUS and POISSON_RATIO given as KRATOS variables" << std::endl;
+        return -1;
     }
 
     double nu = props[POISSON_RATIO];
 
     if ( nu > 0.499 && nu < 0.501 )
     {
-        KRATOS_THROW_ERROR( std::logic_error, "invalid poisson ratio in input, close to incompressibility", "" );
+        KRATOS_ERROR << "invalid poisson ratio in input, close to incompressibility" << std::endl;
         return -1;
     }
 
@@ -460,4 +460,5 @@ int NeoHookean3D::Check( const Properties& props, const GeometryType& geom, cons
 
     KRATOS_CATCH( "" );
 }
+
 } // Namespace Kratos

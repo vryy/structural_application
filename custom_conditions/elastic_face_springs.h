@@ -1,29 +1,19 @@
 //
-//   Project Name:        Kratos
+//   Project Name:        KratosStructuralApplication
 //   Last Modified by:    $Author: hbui $
 //   Date:                $Date: 9 Aug 2018 $
-//   Revision:            $Revision: 1.0 $
 //
 //
-
 
 #if !defined(KRATOS_ELASTIC_FACE_SPRINGS_CONDITION_H_INCLUDED )
 #define  KRATOS_ELASTIC_FACE_SPRINGS_CONDITION_H_INCLUDED
 
-
-
 // System includes
-
 
 // External includes
 
-
 // Project includes
-#include "includes/serializer.h"
 #include "includes/condition.h"
-#include "includes/node.h"
-#include "includes/ublas_interface.h"
-#include "includes/variables.h"
 
 
 namespace Kratos

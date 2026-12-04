@@ -1,8 +1,7 @@
 //
-//   Project Name:        Kratos
-//   Last Modified by:    $Author: hbui $
+//   Project Name:        KratosStructuralApplication
+//   Created by:          $Author: hbui $
 //   Date:                $Date: 15 Sep 2024 $
-//   Revision:            $Revision: 1.0 $
 //
 //
 

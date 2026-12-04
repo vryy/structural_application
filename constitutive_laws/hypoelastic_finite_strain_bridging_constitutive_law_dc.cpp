@@ -1,8 +1,8 @@
 /* *********************************************************
 *
+*   Project Name:        KratosStructuralApplication
 *   Last Modified by:    $Author: hbui $
 *   Date:                $Date: 22 Apr 2024 $
-*   Revision:            $Revision: 1.0 $
 *
 * ***********************************************************/
 
@@ -11,7 +11,6 @@
 // External includes
 
 // Project includes
-#include "includes/variables.h"
 #include "utilities/math_utils.h"
 #include "custom_utilities/sd_math_utils.h"
 #include "constitutive_laws/hypoelastic_finite_strain_bridging_constitutive_law_dc.h"

@@ -3,7 +3,6 @@
  *   Project Name:        KratosStructuralApplication
  *   Last Modified by:    $Author: vladislav, hbui $
  *   Date:                $Date: 2015-07-28 $
- *   Revision:            $Revision: 1.0 $
  *
  * ***********************************************************/
 

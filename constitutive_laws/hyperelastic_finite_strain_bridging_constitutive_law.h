@@ -1,8 +1,8 @@
 /* *********************************************************
  *
+ *   Project Name:        KratosStructuralApplication
  *   Last Modified by:    $Author: hbui $
  *   Date:                $Date: 31 Oct 2023 $
- *   Revision:            $Revision: 1.0 $
  *
  * ***********************************************************/
 
@@ -14,9 +14,6 @@
 // External includes
 
 // Project includes
-#include "includes/serializer.h"
-#include "includes/variables.h"
-#include "includes/constitutive_law.h"
 #include "constitutive_laws/multiplicative_finite_strain_bridging_constitutive_law.h"
 
 

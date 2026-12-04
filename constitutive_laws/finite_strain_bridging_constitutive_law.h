@@ -1,8 +1,8 @@
 /* *********************************************************
  *
+ *   Project Name:        KratosStructuralApplication
  *   Last Modified by:    $Author: hbui $
  *   Date:                $Date: 5 Oct 2022 $
- *   Revision:            $Revision: 1.0 $
  *
  * ***********************************************************/
 
@@ -14,8 +14,6 @@
 // External includes
 
 // Project includes
-#include "includes/serializer.h"
-#include "includes/variables.h"
 #include "includes/constitutive_law.h"
 #include "custom_utilities/sd_math_utils.h"
 

@@ -1,15 +1,11 @@
-/*
-see license.txt
-*/
 //
-//   Project Name:        Kratos
+//   Project Name:        KratosStructuralApplication
 //   Last Modified by:    $Author: hbui $
 //   Date:                $Date: 6 Jul 2016 $
 //   Last Modified by:    $Author: Marwan $
 //   Date:                $Date: 23-11-2015 $
 //   Last Modified by:    $Author: Gall $
 //   Date:                $Date: 00-00-2015 $
-//   Revision:            $Revision: 0.0 $
 //
 #if !defined(KRATOS_EMBEDDED_NODE_LAGRANGE_TYING_CONDITION_H_INCLUDED )
 #define  KRATOS_EMBEDDED_NODE_LAGRANGE_TYING_CONDITION_H_INCLUDED
@@ -19,10 +15,6 @@ see license.txt
 // Project includes
 #include "includes/element.h"
 #include "includes/condition.h"
-#include "includes/serializer.h"
-#include "includes/ublas_interface.h"
-#include "includes/variables.h"
-#include "utilities/math_utils.h"
 
 
 namespace Kratos

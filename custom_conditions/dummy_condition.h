@@ -1,22 +1,16 @@
 //
-//   Project Name:        Kratos
+//   Project Name:        KratosStructuralApplication
 //   Last Modified by:    $Author: hbui $
 //   Date:                $Date: 1 Mar 17 $
-//   Revision:            $Revision: 1.0 $
 //
 //
 #if !defined(KRATOS_DUMMY_CONDITION_H_INCLUDED )
 #define  KRATOS_DUMMY_CONDITION_H_INCLUDED
 
-
 // External includes
 
 // Project includes
-#include "includes/element.h"
 #include "includes/condition.h"
-#include "includes/serializer.h"
-#include "includes/ublas_interface.h"
-#include "includes/variables.h"
 
 namespace Kratos
 {

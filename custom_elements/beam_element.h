@@ -1,8 +1,7 @@
 
-//   Project Name:        Kratos
+//   Project Name:        KratosStructuralApplication
 //   Last Modified by:    $Author: nelson, hbui $
 //   Date:                $Date: 2008-12-10 11:10:16 $
-//   Revision:            $Revision: 1.2 $
 //
 //   Euler-Bernoulli beam element for 2-node (Line3D2) and 3-node (Line3D3) geometries.
 //

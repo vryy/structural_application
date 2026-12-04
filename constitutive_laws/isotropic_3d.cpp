@@ -110,7 +110,9 @@ bool Isotropic3DImpl<TNodeType>::Has( const Variable<MatrixType>& rThisVariable 
 {
     if ( rThisVariable == CAUCHY_STRESS_TENSOR )
         return true;
-    if(rThisVariable == ALGORITHMIC_TANGENT || rThisVariable == ELASTIC_TANGENT || rThisVariable == THREED_ALGORITHMIC_TANGENT)
+    if ( rThisVariable == ALGORITHMIC_TANGENT
+      || rThisVariable == ELASTIC_TANGENT
+      || rThisVariable == THREED_ALGORITHMIC_TANGENT )
         return true;
     return false;
 }
@@ -234,7 +236,9 @@ typename Isotropic3DImpl<TNodeType>::VectorType& Isotropic3DImpl<TNodeType>::Get
 template<class TNodeType>
 typename Isotropic3DImpl<TNodeType>::MatrixType& Isotropic3DImpl<TNodeType>::GetValue( const Variable<MatrixType>& rThisVariable, MatrixType& rValue )
 {
-    if(rThisVariable == ALGORITHMIC_TANGENT || rThisVariable == ELASTIC_TANGENT || rThisVariable == THREED_ALGORITHMIC_TANGENT)
+    if(rThisVariable == ALGORITHMIC_TANGENT
+    || rThisVariable == ELASTIC_TANGENT
+    || rThisVariable == THREED_ALGORITHMIC_TANGENT)
     {
         if(rValue.size1() != 6 || rValue.size2() != 6)
             rValue.resize(6, 6, false);
