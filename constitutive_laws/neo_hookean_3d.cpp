@@ -14,6 +14,7 @@
 
 // Project includes
 #include "utilities/math_utils.h"
+#include "custom_utilities/sd_math_utils.h"
 #include "constitutive_laws/neo_hookean_3d.h"
 #include "structural_application_variables.h"
 
@@ -65,6 +66,9 @@ bool NeoHookean3D::Has( const Variable<Vector>& rThisVariable ) const
 //**********************************************************************
 bool NeoHookean3D::Has( const Variable<Matrix>& rThisVariable ) const
 {
+    if ( rThisVariable == PK2_STRESS_TENSOR
+      || rThisVariable == THREED_ALGORITHMIC_TANGENT )
+        return true;
     return false;
 }
 
@@ -162,6 +166,23 @@ Vector& NeoHookean3D::GetValue( const Variable<Vector>& rThisVariable, Vector& r
 //**********************************************************************
 Matrix& NeoHookean3D::GetValue( const Variable<Matrix>& rThisVariable, Matrix& rValue )
 {
+    if( rThisVariable == PK2_STRESS_TENSOR )
+    {
+        if (rValue.size1() != 3 || rValue.size2() != 3)
+            rValue.resize(3, 3, false);
+        SD_MathUtils<double>::StressVectorToTensor(mCurrentStress, rValue);
+
+        return rValue;
+    }
+    else if ( rThisVariable == THREED_ALGORITHMIC_TANGENT )
+    {
+        if (rValue.size1() != 6 || rValue.size2() != 6)
+            rValue.resize(6, 6, false);
+        this->CalculateTangentMatrix(rValue, mCurrentStrain);
+
+        return rValue;
+    }
+
     KRATOS_ERROR << "Matrix Variable " << rThisVariable << " not considered";
 }
 
@@ -212,6 +233,7 @@ void NeoHookean3D::InitializeMaterial( const Properties& props,
                                       const Vector& ShapeFunctionsValues )
 {
     mCurrentStress = ZeroVector( 6 );
+    mCurrentStrain = ZeroVector( 6 );
     mPrestress = ZeroVector( 6 );
     mPrestressFactor = 1.0;
     mE = props[YOUNG_MODULUS];
@@ -272,6 +294,8 @@ void NeoHookean3D::CalculateMaterialResponsePK2(Parameters& rValues)
             StressVector.resize(6, false);
 
         CalculateStress( StressVector, StrainVector );
+        noalias(mCurrentStrain) = StrainVector;
+        noalias(mCurrentStress) = StressVector;
     }
 
     if (rValues.IsSetConstitutiveMatrix())
@@ -301,11 +325,13 @@ int NeoHookean3D::CalculateMaterialResponse( const Vector& StrainVector,
 {
     CalculateStress( StressVector, StrainVector );
     CalculateTangentMatrix( AlgorithmicTangent, StrainVector );
+    noalias(mCurrentStrain) = StrainVector;
+    noalias(mCurrentStress) = StressVector;
     return 0;
 }
 
 //**********************************************************************
-void NeoHookean3D::CalculateTangentMatrix( Matrix& C, const Vector& StrainVector )
+void NeoHookean3D::CalculateTangentMatrix( Matrix& C, const Vector& StrainVector ) const
 {
     if ( C.size1() != 6 || C.size2() != 6 )
     {
@@ -368,7 +394,7 @@ void NeoHookean3D::CalculateTangentMatrix( Matrix& C, const Vector& StrainVector
 }
 
 //**********************************************************************
-void NeoHookean3D::CalculateStress( Vector& StressVector, const Vector& StrainVector )
+void NeoHookean3D::CalculateStress( Vector& StressVector, const Vector& StrainVector ) const
 {
     if ( StressVector.size() != 6 )
     {
@@ -400,8 +426,6 @@ void NeoHookean3D::CalculateStress( Vector& StressVector, const Vector& StrainVe
     StressVector(5) = e_13*(-lambda*log(aux) + 2*mu) / (2*aux);
 
     noalias( StressVector ) -= mPrestressFactor * mPrestress;
-
-    noalias(mCurrentStress) = StressVector;
 }
 
 //**********************************************************************

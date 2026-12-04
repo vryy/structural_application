@@ -249,7 +249,7 @@ class NeoHookean3D : public ConstitutiveLaw
          * @param StrainVector the current vector of strains
          * @param rResult the stress vector corresponding to the given strains
          */
-        void CalculateStress( Vector& StressVector, const Vector& StrainVector );
+        void CalculateStress( Vector& StressVector, const Vector& StrainVector ) const;
 
         /**
          * calculates the linear elastic constitutive matrix in terms of Young's modulus and
@@ -258,11 +258,12 @@ class NeoHookean3D : public ConstitutiveLaw
          * @param NU the Poisson ratio
          * @return the linear elastic constitutive matrix
          */
-        void CalculateTangentMatrix( Matrix& C, const Vector& StrainVector );
+        void CalculateTangentMatrix( Matrix& C, const Vector& StrainVector ) const;
 
         Vector mPrestress;
         double mPrestressFactor;
         Vector mCurrentStress;
+        Vector mCurrentStrain;
         double mE, mNU, mDE;
 
         /**
